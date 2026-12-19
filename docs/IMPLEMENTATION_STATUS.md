@@ -139,4 +139,5 @@ Issue #106's historical four-moderate report above is superseded for this depend
 
 - Upgrade Vite from 8.3.5 to 8.3.7 for the fixed development-server advisory and update the transitive `semver` dependency from 7.8.5 to 7.8.6. Full and production official-registry audits return zero known advisories.
 - Install temporary Playwright tooling without `--package-lock=false` in both browser workflows so CI keeps the locked Vite/React versions instead of upgrading them during test setup.
+- Pin browser workflows to `ubuntu-24.04`; the first release attempt showed that `ubuntu-latest` had moved to Ubuntu 26.04, which Playwright 1.55.0 does not support.
 - Re-run `npm run check`: zero advisories, lint, 65 unit tests and a production build all pass with Vite 8.3.7.
