@@ -141,3 +141,12 @@ Issue #106's historical four-moderate report above is superseded for this depend
 - Install temporary Playwright tooling without `--package-lock=false` in both browser workflows so CI keeps the locked Vite/React versions instead of upgrading them during test setup.
 - Pin browser workflows to `ubuntu-24.04`; the first release attempt showed that `ubuntu-latest` had moved to Ubuntu 26.04, which Playwright 1.55.0 does not support.
 - Re-run `npm run check`: zero advisories, lint, 65 unit tests and a production build all pass with Vite 8.3.7.
+
+## 2026-12-19: workspace scrolling and video import budget
+
+- Make the welcome/import area independently scrollable with safe centering, so expanded video controls no longer extend under the fixed tool dock or become unreachable on short desktop and mobile viewports.
+- Remove inline helper copy from the header, step guide, welcome screen, upload zone and inspector; keep functional labels, notices and the optional help dialog.
+- Avoid passing an empty `src` to the video preview element, eliminating the browser warning while the object URL is being created.
+- Keep the largest prefix of extracted video frames that fits both the 50-image and 80 MP project budgets instead of discarding the whole batch when a long recording crosses the pixel limit. Rejected tail frames are revoked and the UI reports that import was truncated.
+- Verify a 19.48-second, 1080×2376 desktop recording end to end: 31 frames extracted, automatic stitching completed with 10 seams flagged for review, the built-in size recovery halved export width, and a 540×16998 PNG (about 4.86 MB) downloaded successfully. Repeated runs were stable.
+- `npm run check` passes with zero advisories, lint, 69 unit tests and a production build. All six browser suites pass, including real wheel scrolling, dock clearance, helper-copy removal, video decoding, draft/share/update recovery and export cancellation.

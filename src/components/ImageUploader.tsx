@@ -16,7 +16,10 @@ import {
 } from 'lucide-react';
 import type { StitchedImage } from '../types';
 import { reorderImages } from '../utils/imageState';
-import { extractVideoFrames } from '../utils/videoFrames';
+import {
+  extractVideoFrames,
+  selectVideoFramesWithinBudget,
+} from '../utils/videoFrames';
 import { importFeedback, supportedRasterHeader } from '../utils/importFeedback';
 import { sortScreenshotFiles } from '../utils/importOrder';
 import type {
@@ -351,17 +354,22 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
 
       const latestImages = imagesRef.current;
       const available = Math.max(0, 50 - latestImages.length);
-      const accepted = uncommitted.slice(0, available);
-      for (const image of uncommitted.slice(available))
-        URL.revokeObjectURL(image.src);
+      const usedPixels = latestImages.reduce(
+        (total, image) => total + image.width * image.height,
+        0
+      );
+      const { accepted, rejected } = selectVideoFramesWithinBudget(
+        uncommitted,
+        available,
+        usedPixels
+      );
+      for (const image of rejected) URL.revokeObjectURL(image.src);
       uncommitted = accepted;
-      const budget =
-        latestImages.reduce((n, img) => n + img.width * img.height, 0) +
-        accepted.reduce((n, img) => n + img.width * img.height, 0);
-      if (budget > 80_000_000) {
-        for (const image of uncommitted) URL.revokeObjectURL(image.src);
-        uncommitted = [];
-        throw new Error('抽帧结果超出项目像素预算，请缩短区间或减少保留帧');
+      if (result.images.length > 0 && accepted.length === 0) {
+        const message = '项目像素预算不足，请先移除部分图片或拆分录屏。';
+        setUploadMessage(message);
+        onImportMessage?.(message);
+        return;
       }
       if (accepted.length) {
         const didAccept = await onImagesChangeRef.current([
@@ -383,7 +391,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
           ? ` 有 ${result.uncertainTransitions} 处变化尚无法可靠对齐，请检查拼接接缝。`
           : '') +
         (result.truncated || countTruncated
-          ? ' 已达到截图张数上限，部分尾部内容尚未导入；请拆分录屏。'
+          ? ' 已达到导入上限，部分尾部内容尚未导入；请拆分录屏。'
           : '');
       setUploadMessage(message);
       onImportMessage?.(message);
@@ -513,12 +521,12 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
     <div className="flex flex-col h-full overflow-hidden">
       {pendingVideo && (
         <section
-          className="mb-3 space-y-2 rounded-xl border p-3 text-xs"
+          className="mb-3 space-y-2 rounded-xl border p-3 text-sm"
           aria-label="录屏区间选择"
         >
           <video
             ref={videoPreviewRef}
-            src={videoUrl}
+            src={videoUrl || undefined}
             controls
             playsInline
             preload="metadata"
@@ -629,9 +637,6 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
               ? '松开即可添加图片'
               : '点击或拖拽添加截图'}
         </p>
-        <p className="text-xs text-slate-600 mt-1">
-          PNG / JPEG / WebP / GIF · 最多 50 张
-        </p>
       </div>
       <input
         ref={videoInputRef}
@@ -646,7 +651,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
           type="button"
           disabled={isImporting}
           onClick={() => videoInputRef.current?.click()}
-          className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-primary-50 disabled:opacity-50"
+          className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 hover:bg-primary-50 disabled:opacity-50"
         >
           <Film className="h-4 w-4 text-primary-500" /> 从录屏提取
         </button>

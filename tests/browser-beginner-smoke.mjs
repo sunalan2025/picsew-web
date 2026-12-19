@@ -79,12 +79,16 @@ try {
       `${width}px add touch target must be at least 44px`
     );
     assert.equal(metrics.overflow, false, `${width}px must not overflow horizontally`);
-    await page
-      .getByText('按阅读顺序选择截图，保留相邻截图的重复内容', { exact: true })
-      .waitFor();
+    assert.equal(
+      await page
+        .getByText('按阅读顺序选择截图，保留相邻截图的重复内容', { exact: true })
+        .count(),
+      0,
+      `${width}px workspace must not repeat the step guidance as inline copy`
+    );
     await context.close();
   }
-  console.log('PASS: 320/360/390/430px headers stay compact with visible guidance');
+  console.log('PASS: 320/360/390/430px headers stay compact without inline helper copy');
   for (const mobile of [false, true]) {
     const context = await browser.newContext({
       viewport: mobile

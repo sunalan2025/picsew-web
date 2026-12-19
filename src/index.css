@@ -118,6 +118,12 @@ button:disabled { cursor: not-allowed; }
   background: radial-gradient(ellipse at 15% 10%, rgba(154,194,255,.23), transparent 48%),
   radial-gradient(ellipse at 90% 92%, rgba(186,221,255,.21),transparent 42%);
 }
+.workspace-welcome {
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  justify-content:safe center;
+}
 .workspace-welcome-icon {
   background: linear-gradient(145deg, #fff, #dcecff);
   border: 1px solid rgba(120,168,231,.25);
@@ -406,7 +412,6 @@ button:disabled { cursor: not-allowed; }
 .quick-step:disabled { opacity:.45; }
 .quick-step-number { display:flex; align-items:center; justify-content:center; width:23px; height:23px; border-radius:50%; border:1px solid #cbd5e1; flex-shrink:0; }
 .quick-step.active .quick-step-number { background:#2563eb; color:white; border-color:#2563eb; }
-.quick-start-hint { min-height:22px; margin:0; padding:0 12px 6px; text-align:center; font-size:11px; line-height:16px; color:#64748b; }
 .workspace-notice-region { flex-shrink:0; max-height:min(180px,22dvh); overflow-y:auto; overscroll-behavior:contain; }
 .workspace-notice-region:empty { display:none; }
 .workspace-notice { margin:6px 12px 0; padding:9px 12px; border:1px solid #bfdbfe; border-radius:14px; background:#eff6ff; font-size:12px; line-height:1.6; color:#1e40af; }
@@ -434,7 +439,6 @@ button:disabled { cursor: not-allowed; }
   .quick-start{gap:3px;padding:5px 6px 1px;}
   .quick-step{gap:5px;padding:5px 9px;font-size:11px;}
   .quick-step-number{width:20px;height:20px;}
-  .quick-start-hint{padding-inline:8px;font-size:10px;}
   .workspace-notice{margin:5px 8px 0;padding:8px 10px;}
   .workspace-notice-region{max-height:min(150px,20dvh);}
 }

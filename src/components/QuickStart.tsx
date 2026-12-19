@@ -30,7 +30,6 @@ export function QuickStart({
   onStep: (stage: Stage) => void;
 }) {
   const active = steps.findIndex((step) => step.id === stage);
-  const activeStep = steps[active] ?? steps[0];
   return (
     <div className="quick-start-wrap">
       <nav aria-label="三步完成长图" className="quick-start">
@@ -41,7 +40,6 @@ export function QuickStart({
             disabled={!hasImages && index > 0}
             aria-current={index === active ? 'step' : undefined}
             aria-label={step.label}
-            aria-describedby="quick-start-hint"
             title={step.hint}
             onClick={() => onStep(step.id)}
             className={index === active ? 'quick-step active' : 'quick-step'}
@@ -54,9 +52,6 @@ export function QuickStart({
           </button>
         ))}
       </nav>
-      <p id="quick-start-hint" className="quick-start-hint">
-        {activeStep.hint}
-      </p>
     </div>
   );
 }

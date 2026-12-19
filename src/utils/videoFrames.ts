@@ -232,6 +232,26 @@ export interface VideoExtractionResult {
   truncated: boolean;
 }
 
+export function selectVideoFramesWithinBudget<
+  T extends { width: number; height: number },
+>(
+  frames: T[],
+  maxCount: number,
+  usedPixels: number,
+  maxPixels = 80_000_000
+): { accepted: T[]; rejected: T[] } {
+  const accepted: T[] = [];
+  let pixels = usedPixels;
+  for (const frame of frames) {
+    if (accepted.length >= maxCount) break;
+    const next = pixels + frame.width * frame.height;
+    if (next > maxPixels) break;
+    accepted.push(frame);
+    pixels = next;
+  }
+  return { accepted, rejected: frames.slice(accepted.length) };
+}
+
 export async function extractVideoFrames(
   file: File,
   maxFrames: number,

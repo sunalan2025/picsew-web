@@ -1762,8 +1762,6 @@ function App() {
             },
           ]
         : [];
-  const activeSubtabHint = subtabs.find((tab) => tab.id === activeTab)?.hint;
-
   const sourceOutputSize = images.length
     ? getStitchedLayout(images, overlaps, gap, direction)
     : { width: 0, height: 0 };
@@ -2122,9 +2120,6 @@ function App() {
               <span className="sm:hidden">Picsew</span>
               <span className="hidden sm:inline">Picsew Web</span>
             </h1>
-            <p className="hidden text-[11px] text-slate-500 sm:block">
-              轻松拼接每一张截图
-            </p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -2267,19 +2262,13 @@ function App() {
         className={`workspace-main relative flex min-h-0 flex-1 flex-col ${panelOpen ? 'with-inspector' : ''}`}
       >
         {images.length === 0 ? (
-          <section className="workspace-welcome mx-auto flex w-full max-w-[680px] flex-1 flex-col items-center justify-center px-5 pb-25 text-center">
+          <section className="workspace-welcome mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col items-center justify-center px-5 pb-25 text-center">
             <div className="workspace-welcome-icon mb-5 flex h-17 w-17 items-center justify-center rounded-[24px]">
               <Images className="h-8 w-8 text-blue-600" />
             </div>
-            <p className="mb-2 text-xs font-bold tracking-[0.18em] text-blue-600">
-              一步开始
-            </p>
             <h2 className="mb-3 text-2xl font-bold tracking-tight text-slate-900 md:text-4xl">
               多张截图，一张长图
             </h2>
-            <p className="mb-7 max-w-[380px] text-sm leading-6 text-slate-500">
-              按顺序添加截图，系统自动拼接。检查后点“快速保存”，不需要先调参数。
-            </p>
             <div className="workspace-import-card w-full max-w-[450px] rounded-[26px] p-4 text-left">
               {!panelOpen && (
                 <ImageUploader
@@ -2314,9 +2303,6 @@ function App() {
                 </button>
               </div>
             )}
-            <p className="mt-4 text-xs text-slate-400">
-              图片仅在当前设备处理，不会上传到服务器
-            </p>
           </section>
         ) : (
           <>
@@ -2385,7 +2371,7 @@ function App() {
                   <h2 className="text-[17px] font-bold text-slate-900">
                     {advancedCutOpen ? '高级图片分割' : toolName}
                   </h2>
-                  {advancedCutOpen ? (
+                  {advancedCutOpen && (
                     <button
                       type="button"
                       onClick={() => setAdvancedCutOpen(false)}
@@ -2393,10 +2379,6 @@ function App() {
                     >
                       ← 返回四边裁剪
                     </button>
-                  ) : (
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      画布常驻可见 · 调整即刻预览
-                    </p>
                   )}
                 </div>
                 <button
@@ -2436,11 +2418,6 @@ function App() {
                       );
                     })}
                   </div>
-                  {activeSubtabHint && (
-                    <p className="mt-2 px-1 text-[11px] leading-5 text-slate-500">
-                      {activeSubtabHint}
-                    </p>
-                  )}
                 </div>
               )}
               <div className="min-h-0 flex-1 overflow-hidden">
@@ -2588,10 +2565,6 @@ function App() {
                     onImportMessage={showImportMessage}
                   />
                 )}
-              </div>
-              <div className="workspace-sheet-footer shrink-0 px-5 py-3 text-xs text-slate-400">
-                <Check className="mr-1 inline h-3 w-3 text-emerald-600" />{' '}
-                {draft.status || '编辑仅在本机处理'}
               </div>
             </aside>
           </>

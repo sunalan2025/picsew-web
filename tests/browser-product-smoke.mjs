@@ -244,6 +244,54 @@ try {
     'PASS: real WebM decoding, selected interval, exact supplemental frame, cancellation'
   );
 
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page
+    .locator('input[type=file][accept^="video/"]')
+    .setInputFiles('tests/fixtures/recording.webm');
+  await page.locator('video').waitFor({ state: 'visible' });
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return video && Number.isFinite(video.duration) && video.duration > 0;
+  });
+  const welcomeScroll = await page.locator('.workspace-welcome').evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+    overflowY: getComputedStyle(element).overflowY,
+  }));
+  assert.ok(
+    welcomeScroll.scrollHeight > welcomeScroll.clientHeight,
+    'expanded video preview must make the welcome area scrollable'
+  );
+  assert.equal(welcomeScroll.overflowY, 'auto');
+  await page.locator('.workspace-welcome').evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const lowerGeometry = await page.evaluate(() => {
+    const upload = document.querySelector('.workspace-import-card div[role="button"]');
+    const dock = document.querySelector('.workspace-dock');
+    if (!upload || !dock) return null;
+    return {
+      uploadBottom: upload.getBoundingClientRect().bottom,
+      dockTop: dock.getBoundingClientRect().top,
+    };
+  });
+  assert.ok(
+    lowerGeometry && lowerGeometry.uploadBottom <= lowerGeometry.dockTop + 1,
+    'scrolling must reveal the upload controls above the fixed tool dock'
+  );
+  for (const helper of [
+    '轻松拼接每一张截图',
+    '按阅读顺序选择截图，保留相邻截图的重复内容',
+    '按顺序添加截图，系统自动拼接。检查后点“快速保存”，不需要先调参数。',
+    '图片仅在当前设备处理，不会上传到服务器',
+    'PNG / JPEG / WebP / GIF · 最多 50 张',
+  ]) {
+    assert.equal(await page.getByText(helper, { exact: true }).count(), 0, `${helper} should not clutter the workspace`);
+  }
+  await page.getByRole('button', { name: '关闭预览', exact: true }).click();
+  await page.setViewportSize({ width: 1340, height: 900 });
+  console.log('PASS: expanded video preview scrolls and helper copy stays out of the workspace');
+
   // Use solid images to keep automatic overlap uncertain and geometry deterministic.
   const files = await page.evaluate(() =>
     [
