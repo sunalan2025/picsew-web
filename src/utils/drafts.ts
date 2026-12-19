@@ -1,4 +1,5 @@
 import type { EditorProject } from './project';
+import { LOCAL_DB_SCHEMA } from './localDbSchema';
 interface StoredProject {
   version: 1;
   savedAt: number;
@@ -7,10 +8,10 @@ interface StoredProject {
 }
 export function openLocalDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('picsew-local', 1);
+    const request = indexedDB.open(LOCAL_DB_SCHEMA.name, LOCAL_DB_SCHEMA.version);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore('projects');
-      request.result.createObjectStore('inbox');
+      for (const store of LOCAL_DB_SCHEMA.stores)
+        request.result.createObjectStore(store);
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -37,16 +38,28 @@ async function transaction<T>(
 let queue: Promise<unknown> = Promise.resolve();
 export function saveDraft(project: EditorProject): Promise<void> {
   const snapshot = structuredClone(project);
+  // Start every Blob read before queuing. The editor may revoke an unused URL
+  // as soon as the project changes, but an already-started fetch keeps its blob.
+  const requests = new Map<string, Promise<Blob>>();
+  for (const image of snapshot.images)
+    if (!requests.has(image.src))
+      requests.set(
+        image.src,
+        fetch(image.src).then((response) => {
+          if (!response.ok) throw new Error('无法读取草稿图片');
+          return response.blob();
+        })
+      );
+  const blobsPromise = Promise.all(
+    [...requests].map(async ([src, request]) => [src, await request] as const)
+  ).then((entries) => Object.fromEntries(entries));
+  // A previous write may keep this operation queued after a Blob read fails.
+  // Mark the early rejection as handled; the queued operation still awaits it.
+  void blobsPromise.catch(() => {});
   const operation = queue
     .catch(() => {})
     .then(async () => {
-      const blobs: Record<string, Blob> = {};
-      for (const image of snapshot.images)
-        if (!blobs[image.src]) {
-          const response = await fetch(image.src);
-          if (!response.ok) throw new Error('无法读取草稿图片');
-          blobs[image.src] = await response.blob();
-        }
+      const blobs = await blobsPromise;
       await transaction('readwrite', (store) =>
         store.put(
           {

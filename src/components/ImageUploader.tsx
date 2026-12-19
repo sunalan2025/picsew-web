@@ -1,4 +1,10 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, {
+  useRef,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+} from 'react';
 import {
   Upload,
   X,
@@ -13,11 +19,19 @@ import { reorderImages } from '../utils/imageState';
 import { extractVideoFrames } from '../utils/videoFrames';
 import { importFeedback, supportedRasterHeader } from '../utils/importFeedback';
 import { sortScreenshotFiles } from '../utils/importOrder';
+import type {
+  FileImportResult,
+  ImportRejectionReason,
+  RejectedImportFile,
+} from '../utils/importResult';
 
 interface ImageUploaderProps {
   onImportMessage?: (message: string) => void;
   incomingFiles?: File[];
-  onIncomingConsumed?: () => void;
+  incomingAutoImport?: boolean;
+  externalImporting?: boolean;
+  onIncomingImportResult?: (result: FileImportResult) => void;
+  onImportingChange?: (importing: boolean) => void;
   images: StitchedImage[];
   onImagesChange: (
     images: StitchedImage[]
@@ -28,7 +42,10 @@ interface ImageUploaderProps {
 export const ImageUploader: React.FC<ImageUploaderProps> = ({
   images,
   incomingFiles,
-  onIncomingConsumed,
+  incomingAutoImport = true,
+  externalImporting = false,
+  onIncomingImportResult,
+  onImportingChange,
   onImportMessage,
   onImagesChange,
   onAutoStitchTrigger,
@@ -46,6 +63,19 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   const [videoUrl, setVideoUrl] = useState('');
   const [videoRange, setVideoRange] = useState({ start: 0, end: 180 });
   const videoPreviewRef = useRef<HTMLVideoElement>(null);
+  const imagesRef = useRef(images);
+  const onImagesChangeRef = useRef(onImagesChange);
+  const onImportingChangeRef = useRef(onImportingChange);
+  useLayoutEffect(() => {
+    imagesRef.current = images;
+    onImagesChangeRef.current = onImagesChange;
+    onImportingChangeRef.current = onImportingChange;
+  }, [images, onImagesChange, onImportingChange]);
+  const setImporting = useCallback((importing: boolean) => {
+    importingRef.current = importing;
+    setIsImporting(importing);
+    onImportingChangeRef.current?.(importing);
+  }, []);
   useEffect(() => {
     if (!pendingVideo) {
       setVideoUrl('');
@@ -77,17 +107,23 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   };
 
   const addFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[]): Promise<FileImportResult> => {
       if (importingRef.current) {
         setUploadMessage('图片正在导入，请完成后再添加。');
-        return;
+        return { accepted: [], rejected: [], deferred: true };
       }
-      importingRef.current = true;
-      setIsImporting(true);
+      setImporting(true);
       setUploadMessage('');
       onImportMessage?.('');
 
       const skipped = { limit: 0, format: 0, size: 0, pixels: 0, failed: 0 };
+      const rejected: RejectedImportFile[] = [];
+      const rejectedFiles = new Set<File>();
+      const reject = (file: File, reason: ImportRejectionReason) => {
+        if (rejectedFiles.has(file)) return;
+        rejectedFiles.add(file);
+        rejected.push({ file, reason });
+      };
       const MAX_FILE_SIZE = 50 * 1024 * 1024;
       const MAX_PIXELS = 25_000_000;
       const supportedTypes = new Set([
@@ -97,11 +133,15 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         'image/webp',
         'image/gif',
       ]);
-      const available = Math.max(0, 50 - images.length);
+      const initialImages = imagesRef.current;
+      const available = Math.max(0, 50 - initialImages.length);
       const filesToProcess = sortScreenshotFiles(files).slice(0, available);
       skipped.limit = files.length - filesToProcess.length;
-      const loaded: StitchedImage[] = [];
-      let totalPixels = images.reduce(
+      for (const file of files) {
+        if (!filesToProcess.includes(file)) reject(file, 'limit');
+      }
+      const loaded: { file: File; image: StitchedImage }[] = [];
+      let totalPixels = initialImages.reduce(
         (n, img) => n + img.width * img.height,
         0
       );
@@ -116,10 +156,12 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
             file.name.toLowerCase().endsWith('.svg')
           ) {
             skipped.format++;
+            reject(file, 'format');
             continue;
           }
           if (file.size > MAX_FILE_SIZE) {
             skipped.size++;
+            reject(file, 'size');
             continue;
           }
 
@@ -131,6 +173,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
               )
             ) {
               skipped.format++;
+              reject(file, 'format');
               continue;
             }
             const src = URL.createObjectURL(file);
@@ -163,48 +206,105 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
               URL.revokeObjectURL(src);
               throw error;
             }
-            loaded.push(image);
+            loaded.push({ file, image });
           } catch (error) {
-            if (error instanceof Error && error.message === 'pixels')
+            if (error instanceof Error && error.message === 'pixels') {
               skipped.pixels++;
-            else skipped.failed++;
+              reject(file, 'pixels');
+            } else {
+              skipped.failed++;
+              reject(file, 'failed');
+            }
           }
         }
 
+        let importedCount = 0;
+        let acceptedFiles: File[] = [];
         if (loaded.length) {
-          const accepted = await onImagesChange([...images, ...loaded]);
-          if (accepted === false) {
-            for (const image of loaded) URL.revokeObjectURL(image.src);
-            return 0;
+          const latestImages = imagesRef.current;
+          let latestPixels = latestImages.reduce(
+            (n, img) => n + img.width * img.height,
+            0
+          );
+          const accepted: { file: File; image: StitchedImage }[] = [];
+          for (const entry of loaded) {
+            if (latestImages.length + accepted.length >= 50) {
+              skipped.limit++;
+              reject(entry.file, 'limit');
+              URL.revokeObjectURL(entry.image.src);
+              continue;
+            }
+            const pixels = entry.image.width * entry.image.height;
+            if (latestPixels + pixels > 80_000_000) {
+              skipped.pixels++;
+              reject(entry.file, 'pixels');
+              URL.revokeObjectURL(entry.image.src);
+              continue;
+            }
+            accepted.push(entry);
+            latestPixels += pixels;
           }
+          if (accepted.length) {
+            const result = await onImagesChangeRef.current([
+              ...latestImages,
+              ...accepted.map((entry) => entry.image),
+            ]);
+            if (result === false) {
+              for (const entry of accepted) {
+                URL.revokeObjectURL(entry.image.src);
+                reject(entry.file, 'rejected');
+              }
+              setUploadMessage('图片导入未被接受，请重试；已有图片仍会保留。');
+              return { accepted: [], rejected };
+            }
+            acceptedFiles = accepted.map((entry) => entry.file);
+          }
+          importedCount = accepted.length;
         }
-        const message = importFeedback(loaded.length, skipped);
+        const message = importFeedback(importedCount, skipped);
         setUploadMessage(message);
         if (Object.values(skipped).some(Boolean)) onImportMessage?.(message);
-        return loaded.length;
+        return { accepted: acceptedFiles, rejected };
       } catch (error) {
         console.error('Image import failed', error);
-        for (const image of loaded) URL.revokeObjectURL(image.src);
+        for (const entry of loaded) URL.revokeObjectURL(entry.image.src);
+        for (const file of files) reject(file, 'failed');
         setUploadMessage(
           '图片导入失败，请重新选择原始截图；已有图片仍会保留。'
         );
-        return 0;
+        return { accepted: [], rejected };
       } finally {
-        importingRef.current = false;
-        setIsImporting(false);
+        setImporting(false);
       }
     },
-    [images, onImagesChange, onImportMessage]
+    [onImportMessage, setImporting]
   );
 
   useEffect(() => {
-    if (incomingFiles?.length && consumedIncoming.current !== incomingFiles) {
-      consumedIncoming.current = incomingFiles;
-      void addFiles(incomingFiles).then((count) => {
-        if (count) onIncomingConsumed?.();
-      });
-    }
-  }, [incomingFiles, addFiles, onIncomingConsumed]);
+    if (
+      !incomingAutoImport ||
+      externalImporting ||
+      isImporting ||
+      !incomingFiles?.length ||
+      consumedIncoming.current === incomingFiles
+    )
+      return;
+    consumedIncoming.current = incomingFiles;
+    void addFiles(incomingFiles).then((result) => {
+      if (result.deferred) {
+        consumedIncoming.current = null;
+        return;
+      }
+      onIncomingImportResult?.(result);
+    });
+  }, [
+    incomingFiles,
+    incomingAutoImport,
+    externalImporting,
+    isImporting,
+    addFiles,
+    onIncomingImportResult,
+  ]);
   // Cancel an in-progress video decode when the upload view is closed.
   useEffect(() => () => videoAbortRef.current?.abort(), []);
 
@@ -222,16 +322,17 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
       setUploadMessage('请先完成当前的导入任务');
       return;
     }
-    importingRef.current = true;
-    setIsImporting(true);
+    setImporting(true);
     setUploadMessage('');
     setVideoProgress({ done: 0, total: 0 });
     const controller = new AbortController();
     videoAbortRef.current = controller;
+    let uncommitted: StitchedImage[] = [];
     try {
+      const initialImages = imagesRef.current;
       const result = await extractVideoFrames(
         file,
-        Math.min(40, 50 - images.length),
+        Math.min(40, Math.max(0, 50 - initialImages.length)),
         controller.signal,
         (done, total) => setVideoProgress({ done, total }),
         singleFrame
@@ -241,27 +342,54 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
             }
           : videoRange
       );
-      if (controller.signal.aborted) return;
+      uncommitted = result.images;
+      if (controller.signal.aborted) {
+        for (const image of uncommitted) URL.revokeObjectURL(image.src);
+        uncommitted = [];
+        return;
+      }
+
+      const latestImages = imagesRef.current;
+      const available = Math.max(0, 50 - latestImages.length);
+      const accepted = uncommitted.slice(0, available);
+      for (const image of uncommitted.slice(available))
+        URL.revokeObjectURL(image.src);
+      uncommitted = accepted;
       const budget =
-        images.reduce((n, img) => n + img.width * img.height, 0) +
-        result.images.reduce((n, img) => n + img.width * img.height, 0);
+        latestImages.reduce((n, img) => n + img.width * img.height, 0) +
+        accepted.reduce((n, img) => n + img.width * img.height, 0);
       if (budget > 80_000_000) {
-        for (const image of result.images) URL.revokeObjectURL(image.src);
+        for (const image of uncommitted) URL.revokeObjectURL(image.src);
+        uncommitted = [];
         throw new Error('抽帧结果超出项目像素预算，请缩短区间或减少保留帧');
       }
-      if (result.images.length > 0)
-        await onImagesChange([...images, ...result.images]);
+      if (accepted.length) {
+        const didAccept = await onImagesChangeRef.current([
+          ...latestImages,
+          ...accepted,
+        ]);
+        if (didAccept === false) {
+          for (const image of uncommitted) URL.revokeObjectURL(image.src);
+          uncommitted = [];
+          setUploadMessage('录屏提取结果未被接受，请重试；已有图片仍会保留。');
+          return;
+        }
+        uncommitted = [];
+      }
+      const countTruncated = accepted.length < result.images.length;
       const message =
-        `录屏已分析 ${result.considered} 帧，提取 ${result.images.length} 张滚动画面。` +
+        `录屏已分析 ${result.considered} 帧，提取 ${accepted.length} 张滚动画面。` +
         (result.uncertainTransitions
           ? ` 有 ${result.uncertainTransitions} 处变化尚无法可靠对齐，请检查拼接接缝。`
           : '') +
-        (result.truncated
+        (result.truncated || countTruncated
           ? ' 已达到截图张数上限，部分尾部内容尚未导入；请拆分录屏。'
           : '');
       setUploadMessage(message);
       onImportMessage?.(message);
     } catch (error) {
+      for (const image of uncommitted) URL.revokeObjectURL(image.src);
+      uncommitted = [];
       if (!controller.signal.aborted) {
         setUploadMessage(
           error instanceof Error ? error.message : '录屏解析失败'
@@ -269,9 +397,8 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
       }
     } finally {
       if (videoAbortRef.current === controller) videoAbortRef.current = null;
-      importingRef.current = false;
+      setImporting(false);
       setVideoProgress(null);
-      setIsImporting(false);
     }
   };
 

@@ -22,14 +22,18 @@ export function watermarkPositions(
 export function drawWatermark(
   canvas: HTMLCanvasElement,
   config: WatermarkConfig,
-  region?: { width: number; height: number; y: number }
+  region?: { width: number; height: number; y: number },
+  scale = 1
 ): void {
   const label = config.text.trim().slice(0, 100);
   if (!config.enabled || !label) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  const renderScale = Math.max(0.0001, scale);
+  const logicalWidth = (region?.width ?? canvas.width) / renderScale;
+  const logicalHeight = (region?.height ?? canvas.height) / renderScale;
   const opacity = Math.max(0.01, Math.min(1, config.opacity));
-  const size = Math.max(12, Math.min(140, config.size));
+  const size = Math.max(12, Math.min(140, config.size)) * renderScale;
   const angle = Math.max(-75, Math.min(75, config.angle));
   ctx.save();
   ctx.globalAlpha = opacity;
@@ -38,19 +42,17 @@ export function drawWatermark(
   ctx.textBaseline = 'middle';
   ctx.font = `600 ${size}px system-ui, -apple-system, sans-serif`;
   for (const { x, y } of watermarkPositions(
-    region?.width ?? canvas.width,
-    region?.height ?? canvas.height,
+    logicalWidth,
+    logicalHeight,
     config.repeat
   )) {
     ctx.save();
-    ctx.translate(x, y - (region?.y ?? 0));
-    ctx.rotate((angle * Math.PI) / 180);
-    ctx.fillText(
-      label,
-      0,
-      0,
-      Math.max(100, (region?.width ?? canvas.width) * 0.72)
+    ctx.translate(
+      x * renderScale,
+      y * renderScale - (region?.y ?? 0) * renderScale
     );
+    ctx.rotate((angle * Math.PI) / 180);
+    ctx.fillText(label, 0, 0, Math.max(100, logicalWidth * 0.72) * renderScale);
     ctx.restore();
   }
   ctx.restore();

@@ -1,6 +1,13 @@
 /* Local-only app shell and system share inbox. Never cache external requests. */
 const CACHE = 'picsew-__CACHE_VERSION__';
 const FILES = __PRECACHE_FILES__;
+const DB_NAME = '__DB_NAME__';
+const DB_VERSION = __DB_VERSION__;
+const DB_STORES = __DB_STORES__;
+function cacheSequence(name) {
+  const match = /^picsew-(\d+)-/.exec(name);
+  return match ? Number(match[1]) : 0;
+}
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'PICSEW_ACTIVATE_UPDATE')
     event.waitUntil(self.skipWaiting());
@@ -14,8 +21,10 @@ self.addEventListener('activate', (event) =>
       const old = (await caches.keys()).filter(
         (name) => name.startsWith('picsew-') && name !== CACHE
       );
-      // Keep one previous build for tabs that are still editing or temporarily offline.
-      const previous = old.at(-1);
+      // Cache names carry a numeric build sequence, so retention never depends
+      // on CacheStorage key order or on the lexical order of content hashes.
+      old.sort((a, b) => cacheSequence(b) - cacheSequence(a));
+      const previous = old[0];
       for (const name of old) if (name !== previous) await caches.delete(name);
       await self.clients.claim();
     })()
@@ -23,10 +32,9 @@ self.addEventListener('activate', (event) =>
 );
 function database() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('picsew-local', 1);
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore('projects');
-      request.result.createObjectStore('inbox');
+      for (const store of DB_STORES) request.result.createObjectStore(store);
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);

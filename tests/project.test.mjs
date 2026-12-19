@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyProject, pushProject } from '../src/utils/project.ts';
+import { emptyProject, projectsEqual, pushProject } from '../src/utils/project.ts';
 import { getStitchedLayout } from '../src/utils/imageState.ts';
 import { anchorAnnotation, mapAnnotation } from '../src/utils/annotations.ts';
 import { mockupOutputSize } from '../src/utils/mockup.ts';
 import { commonEdgeBands } from '../src/utils/fixedBars.ts';
+import {
+  projectContentSize,
+  projectOutputSize,
+} from '../src/utils/renderProject.ts';
 
 const image = (id, extra = {}) => ({
   id,
@@ -17,6 +21,11 @@ const image = (id, extra = {}) => ({
   cropLeft: 0,
   cropRight: 0,
   ...extra,
+});
+test('unchanged projects compare equal so pointer cancellations do not add history', () => {
+  const project = emptyProject();
+  assert.equal(projectsEqual(project, structuredClone(project)), true);
+  assert.equal(projectsEqual(project, { ...project, gap: 1 }), false);
 });
 test('history restores axis and settings with the matching geometry; new edit drops redo', () => {
   const initial = emptyProject();
@@ -134,6 +143,27 @@ test('stable edge suggestions exclude moving body and reject incomplete samples'
   assert.deepEqual(commonEdgeBands([frames[0]], w, h), { top: 0, bottom: 0 });
 });
 
+test('mockup dimensions scale with preview rendering', () => {
+  const config = {
+    ...emptyProject().mockup,
+    device: 'iphone16pro',
+    borderWidth: 20,
+    padding: 40,
+    extendBottom: true,
+  };
+  const full = mockupOutputSize(1000, 2000, config);
+  assert.deepEqual(mockupOutputSize(500, 1000, config, 0.5), {
+    width: full.width / 2,
+    height: full.height / 2,
+  });
+  const rotated = { ...config, rotation: 90 };
+  const rotatedFull = mockupOutputSize(1000, 2000, rotated);
+  assert.deepEqual(mockupOutputSize(500, 1000, rotated, 0.5), {
+    width: rotatedFull.width / 2,
+    height: rotatedFull.height / 2,
+  });
+});
+
 test('standard and rotated frames are budgeted at their actual output dimensions', () => {
   const config = {
     ...emptyProject().mockup,
@@ -145,4 +175,34 @@ test('standard and rotated frames are budgeted at their actual output dimensions
   const rotated = mockupOutputSize(12000, 1000, { ...config, rotation: 90 });
   assert.equal(rotated.width, 1116);
   assert.ok(rotated.height < 2400);
+});
+
+test('final output size includes export-width scaling, framing, and rotation', () => {
+  const project = emptyProject();
+  project.images = [image('a'), image('b')];
+  project.overlaps = [100];
+  project.exportConfig.width = 200;
+  project.mockup = {
+    ...project.mockup,
+    device: 'iphone16pro',
+    borderWidth: 10,
+    padding: 20,
+    extendBottom: true,
+  };
+  assert.deepEqual(projectContentSize(project), { width: 200, height: 550 });
+  assert.deepEqual(projectOutputSize(project), { width: 260, height: 610 });
+  assert.deepEqual(
+    projectOutputSize({
+      ...project,
+      mockup: { ...project.mockup, rotation: 90 },
+    }),
+    { width: 610, height: 260 }
+  );
+  assert.deepEqual(
+    projectOutputSize({
+      ...project,
+      mockup: { ...project.mockup, extendBottom: false },
+    }),
+    { width: 260, height: 494 }
+  );
 });

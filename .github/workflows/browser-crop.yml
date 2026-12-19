@@ -9,6 +9,7 @@ on:
       - 'tests/browser-stitch-smoke.mjs'
       - 'tests/browser-product-smoke.mjs'
       - 'tests/browser-beginner-smoke.mjs'
+      - 'tests/browser-share-safety.mjs'
       - 'tests/browser-update-smoke.mjs'
       - 'tests/fixtures/**'
       - 'public/**'
@@ -29,7 +30,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm install --no-save --package-lock=false playwright@1.55.0
+      - run: npm install --no-save playwright@1.55.0
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run test:browser

@@ -22,6 +22,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,6 +38,15 @@ jobs:
 
       - name: Validate and build
         run: npm run check
+
+      - name: Install browser regression tooling
+        run: npm install --no-save playwright@1.55.0
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser regression gate
+        run: npm run test:browser
 
       - name: Setup Pages
         uses: actions/configure-pages@v4

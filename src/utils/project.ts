@@ -63,6 +63,9 @@ export interface ProjectHistory {
   entries: EditorProject[];
   index: number;
 }
+export function projectsEqual(a: EditorProject, b: EditorProject): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 export function pushProject(
   history: ProjectHistory,
   project: EditorProject

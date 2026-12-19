@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawnNpm, stopProcessTree } from './spawnNpm.mjs';
 import { chromium } from 'playwright';
-const server = spawn(
-  'npm',
+const server = spawnNpm(
   [
     'run',
     'preview',
@@ -34,6 +33,58 @@ try {
     executablePath:
       process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   });
+  for (const width of [320, 360, 390, 430]) {
+    const context = await browser.newContext({
+      viewport: { width, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      serviceWorkers: 'block',
+    });
+    const page = await context.newPage();
+    await page.goto('http://127.0.0.1:4177/');
+    const metrics = await page.evaluate(() => {
+      const header = document.querySelector('header');
+      const save = [...header.querySelectorAll('button')].find((button) =>
+        button.textContent.includes('快速保存')
+      );
+      const help = header.querySelector('[aria-label="使用帮助"]');
+      const add = header.querySelector('[aria-label="添加图片"]');
+      const rect = (element) => {
+        const box = element.getBoundingClientRect();
+        return { width: box.width, height: box.height };
+      };
+      return {
+        headerHeight: header.getBoundingClientRect().height,
+        save: {
+          ...rect(save),
+          scrollWidth: save.scrollWidth,
+          clientWidth: save.clientWidth,
+        },
+        help: rect(help),
+        add: rect(add),
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    assert.ok(metrics.headerHeight <= 72, `${width}px header must stay compact`);
+    assert.ok(
+      metrics.save.height <= 48 && metrics.save.scrollWidth <= metrics.save.clientWidth + 1,
+      `${width}px save button must remain single-line`
+    );
+    assert.ok(
+      metrics.help.width >= 44 && metrics.help.height >= 44,
+      `${width}px help touch target must be at least 44px`
+    );
+    assert.ok(
+      metrics.add.width >= 44 && metrics.add.height >= 44,
+      `${width}px add touch target must be at least 44px`
+    );
+    assert.equal(metrics.overflow, false, `${width}px must not overflow horizontally`);
+    await page
+      .getByText('按阅读顺序选择截图，保留相邻截图的重复内容', { exact: true })
+      .waitFor();
+    await context.close();
+  }
+  console.log('PASS: 320/360/390/430px headers stay compact with visible guidance');
   for (const mobile of [false, true]) {
     const context = await browser.newContext({
       viewport: mobile
@@ -55,12 +106,21 @@ try {
     assert.ok(
       await page
         .locator('header')
-        .getByRole('button', { name: '保存图片', exact: true })
+        .getByRole('button', { name: '快速保存图片', exact: true })
         .isDisabled()
     );
     await page.getByRole('button', { name: '使用帮助', exact: true }).click();
-    await page.getByRole('complementary', { name: '新手使用说明' }).waitFor();
-    await page.getByRole('button', { name: '使用帮助', exact: true }).click();
+    const help = page.getByRole('dialog', { name: '新手使用说明' });
+    await help.waitFor();
+    assert.equal(
+      await help
+        .getByRole('button', { name: '关闭使用说明' })
+        .evaluate((button) => button === document.activeElement),
+      true,
+      'opening help must move focus into the dialog'
+    );
+    await page.keyboard.press('Escape');
+    await help.waitFor({ state: 'hidden' });
     await page.screenshot({path:`/tmp/picsew-start-${mobile?'mobile':'desktop'}.png`});
     await page
       .getByRole('button', { name: '先用示例试试看', exact: true })
@@ -80,6 +140,20 @@ try {
       [420, 1320],
       'the example demonstrates complete automatic stitching'
     );
+    const canvasHeightBeforeHelp = await page
+      .locator('.workspace-canvas')
+      .evaluate((element) => element.getBoundingClientRect().height);
+    await page.getByRole('button', { name: '使用帮助', exact: true }).click();
+    await page.getByRole('dialog', { name: '新手使用说明' }).waitFor();
+    const canvasHeightWithHelp = await page
+      .locator('.workspace-canvas')
+      .evaluate((element) => element.getBoundingClientRect().height);
+    assert.ok(
+      Math.abs(canvasHeightWithHelp - canvasHeightBeforeHelp) <= 2,
+      'help must overlay the editor instead of shrinking the canvas'
+    );
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: '新手使用说明' }).waitFor({ state: 'hidden' });
     await page.waitForTimeout(900);
     assert.equal(
       await page.evaluate(
@@ -169,9 +243,9 @@ try {
       .getByRole('button', { name: '这处看起来没问题', exact: true })
       .click();
     await page
-      .getByText('连接检查完成，现在可以保存图片。', { exact: true })
+      .getByText('连接检查完成，现在可以快速保存。', { exact: true })
       .waitFor();
-    await steps.getByRole('button', { name: '保存图片' }).click();
+    await steps.getByRole('button', { name: '快速保存' }).click();
     const advanced = page.locator('[data-save-options]');
     assert.equal(await advanced.getAttribute('open'), null);
     assert.equal(
@@ -180,7 +254,7 @@ try {
       'technical controls are hidden initially'
     );
     const download = page.waitForEvent('download');
-    await page.getByRole('button', { name: '下载图片', exact: true }).click();
+    await page.getByRole('button', { name: '导出并下载', exact: true }).click();
     const file = await download;
     assert.match(file.suggestedFilename(), /\.png$/);
     const stream = await file.createReadStream();
@@ -189,6 +263,10 @@ try {
     const png = Buffer.concat(chunks);
     assert.equal(png.readUInt32BE(16), 320);
     assert.equal(png.readUInt32BE(20), 1000);
+    const success = page.getByRole('status', { name: '操作成功' });
+    await success.waitFor();
+    assert.match(await success.getAttribute('class'), /workspace-notice-success/);
+    await success.waitFor({ state: 'hidden', timeout: 6000 });
     await page.screenshot({
       path: `/tmp/picsew-beginner-${mobile ? 'mobile' : 'desktop'}.png`,
     });
@@ -204,7 +282,5 @@ try {
   }
 } finally {
   await browser?.close();
-  try {
-    if (server.pid) process.kill(-server.pid, 'SIGTERM');
-  } catch {}
+  stopProcessTree(server.pid);
 }

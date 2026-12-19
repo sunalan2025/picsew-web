@@ -30,11 +30,16 @@ import type { Annotation } from '../types';
 import { SeamInspector } from './SeamInspector';
 import { ImageUploader } from './ImageUploader';
 import { clampOverlapsToVisibleImages } from '../utils/imageState';
+import { planPdfExport } from '../utils/pdfExport';
+import type { FileImportResult } from '../utils/importResult';
 
 interface ControlPanelProps {
   onImportMessage?: (message: string) => void;
   incomingFiles?: File[];
-  onIncomingConsumed?: () => void;
+  incomingAutoImport?: boolean;
+  externalImporting?: boolean;
+  onIncomingImportResult?: (result: FileImportResult) => void;
+  onImportingChange?: (importing: boolean) => void;
   hideTabNavigation?: boolean;
   activeTab: string;
   setActiveTab: (tab: string) => void;
@@ -91,11 +96,12 @@ interface ControlPanelProps {
   onDownloadImage: () => void;
   onCopyImage: () => void;
   onShareImage: () => void;
-  copyStatus: string;
   onDownloadPDF: () => void;
   onDownloadZip: () => void;
 
+  sourceOutputSize?: { width: number; height: number };
   outputSize?: { width: number; height: number };
+  exportBusy?: boolean;
   hasImages: boolean;
   onResetCropsAndSplits?: () => void;
 
@@ -111,7 +117,10 @@ interface ControlPanelProps {
 export const ControlPanel: React.FC<ControlPanelProps> = ({
   hideTabNavigation = false,
   incomingFiles,
-  onIncomingConsumed,
+  incomingAutoImport = true,
+  externalImporting = false,
+  onIncomingImportResult,
+  onImportingChange,
   onImportMessage,
   activeTab,
   setActiveTab,
@@ -158,11 +167,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onDownloadImage,
   onCopyImage,
   onShareImage,
-  copyStatus,
   onDownloadPDF,
   onDownloadZip,
   hasImages,
+  sourceOutputSize,
   outputSize,
+  exportBusy = false,
   onResetCropsAndSplits,
   isMobile = false,
   images,
@@ -181,14 +191,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   ];
 
   const colors = [
-    '#ff3b30', // Red
-    '#34c759', // Green
-    '#007aff', // Blue
-    '#ffcc00', // Yellow
-    '#af52de', // Purple
-    '#ffffff', // White
-    '#000000', // Black
+    { value: '#ff3b30', name: '红色' },
+    { value: '#34c759', name: '绿色' },
+    { value: '#007aff', name: '蓝色' },
+    { value: '#ffcc00', name: '黄色' },
+    { value: '#af52de', name: '紫色' },
+    { value: '#ffffff', name: '白色' },
+    { value: '#000000', name: '黑色' },
   ];
+  const selectedColorName =
+    colors.find((item) => item.value === color)?.name ?? color;
 
   // A stable physical maximum is essential: max={value+200} makes a range
   // thumb chase its moving endpoint and prevents precise positioning.
@@ -206,6 +218,24 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     updated[index] = val;
     setOverlaps(updated);
   };
+  let pdfPlan: ReturnType<typeof planPdfExport> | null = null;
+  let pdfPlanError = '';
+  if (outputSize) {
+    try {
+      pdfPlan = planPdfExport(
+        outputSize.width,
+        outputSize.height,
+        exportConfig.pdfPageMode,
+        exportConfig.pdfPpi
+      );
+    } catch (error) {
+      pdfPlanError = error instanceof Error ? error.message : 'PDF 设置无效';
+    }
+  }
+  const zipParts =
+    outputSize && exportConfig.scale > 0
+      ? Math.ceil(outputSize.height / Math.floor(exportConfig.scale))
+      : 0;
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -278,7 +308,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             <ImageUploader
               images={images}
               incomingFiles={incomingFiles}
-              onIncomingConsumed={onIncomingConsumed}
+              incomingAutoImport={incomingAutoImport}
+              externalImporting={externalImporting}
+              onIncomingImportResult={onIncomingImportResult}
+              onImportingChange={onImportingChange}
               onImportMessage={onImportMessage}
               onImagesChange={onImagesChange}
               onAutoStitchTrigger={onAutoStitchTrigger || (() => {})}
@@ -640,26 +673,32 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 {/* Colors */}
                 {selectedTool !== 'select' && selectedTool !== 'blur' && (
                   <div className="space-y-2">
-                    <label className="text-xs font-bold text-slate-600 block">
-                      边框/字体颜色
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-600 block">
+                        边框/字体颜色
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        当前：{selectedColorName}
+                      </span>
+                    </div>
                     <div className="flex gap-2.5 flex-wrap">
-                      {colors.map((c) => (
+                      {colors.map((item) => (
                         <button
-                          key={c}
-                          onClick={() => setColor(c)}
-                          style={{ backgroundColor: c }}
-                          aria-label={`选择颜色 ${c}`}
-                          aria-pressed={color === c}
-                          className={`w-6 h-6 rounded-full border flex items-center justify-center shadow-inner transition hover:scale-110 focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-900 focus:outline-none ${
-                            color === c
+                          key={item.value}
+                          onClick={() => setColor(item.value)}
+                          style={{ backgroundColor: item.value }}
+                          aria-label={`选择颜色 ${item.name}（${item.value}）`}
+                          title={`${item.name} ${item.value}`}
+                          aria-pressed={color === item.value}
+                          className={`touch-color w-6 h-6 rounded-full border flex items-center justify-center shadow-inner transition hover:scale-110 focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-900 focus:outline-none ${
+                            color === item.value
                               ? 'border-primary-300 scale-105'
                               : 'border-slate-200'
                           }`}
                         >
-                          {color === c && (
+                          {color === item.value && (
                             <Check
-                              className={`w-3.5 h-3.5 ${c === '#ffffff' || c === '#ffcc00' ? 'text-black' : 'text-white'}`}
+                              className={`w-3.5 h-3.5 ${item.value === '#ffffff' || item.value === '#ffcc00' ? 'text-black' : 'text-white'}`}
                             />
                           )}
                         </button>
@@ -1316,7 +1355,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   aria-label="导出规格"
                 >
                   <p>
-                    原始拼接：{outputSize?.width} × {outputSize?.height} px
+                    原始内容：{sourceOutputSize?.width} × {sourceOutputSize?.height} px
+                  </p>
+                  <p className="mt-1 font-semibold">
+                    最终输出：{outputSize?.width} × {outputSize?.height} px
                   </p>
                   <p className="mt-1">
                     {exportConfig.format.toUpperCase()} ·{' '}
@@ -1326,8 +1368,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     {mockup.device !== 'none' ? ' · 包含设备外框' : ''}
                   </p>
                   <p className="mt-1 text-blue-700">
-                    PNG 为无损；JPEG
-                    体积取决于画面和画质。文件大小在编码后显示。
+                    顶部“快速保存”和下方“导出并下载”使用同一格式、宽度、套壳和水印设置。
+                  </p>
+                  <p className="mt-1 text-blue-700">
+                    PNG 为无损；JPEG 体积取决于画面和画质。文件大小在编码后显示。
                   </p>
                 </div>
                 {/* Format selection */}
@@ -1338,9 +1382,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <div className="flex gap-2">
                     {(['png', 'jpeg'] as const).map((fmt) => (
                       <button
-                        key={
-                          fmt === 'png' ? 'PNG · 清晰推荐' : 'JPEG · 文件较小'
-                        }
+                        key={fmt}
+                        type="button"
+                        aria-pressed={exportConfig.format === fmt}
                         onClick={() =>
                           setExportConfig({ ...exportConfig, format: fmt })
                         }
@@ -1370,7 +1414,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         type="number"
                         aria-label="导出宽度"
                         min={0}
-                        max={outputSize?.width ?? 30000}
+                        max={sourceOutputSize?.width ?? 30000}
                         value={exportConfig.width || 0}
                         onChange={(e) =>
                           setExportConfig({
@@ -1378,7 +1422,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                             width: Math.max(
                               0,
                               Math.min(
-                                outputSize?.width ?? 30000,
+                                sourceOutputSize?.width ?? 30000,
                                 Number(e.target.value)
                               )
                             ),
@@ -1483,6 +1527,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       </label>
                       <div className="flex gap-2">
                         <button
+                          type="button"
+                          aria-pressed={exportConfig.pdfPageMode === 'single'}
                           onClick={() =>
                             setExportConfig({
                               ...exportConfig,
@@ -1498,6 +1544,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           单页长图 PDF
                         </button>
                         <button
+                          type="button"
+                          aria-pressed={exportConfig.pdfPageMode === 'multi'}
                           onClick={() =>
                             setExportConfig({
                               ...exportConfig,
@@ -1515,22 +1563,38 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      onClick={onDownloadPDF}
-                      className="w-full flex items-center justify-center gap-2 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium py-2 px-4 rounded-xl border border-slate-200 transition duration-200 text-sm"
-                    >
-                      <FileText className="w-4 h-4 text-orange-400" />
-                      导出 PDF 电子书
-                    </button>
+                      <p className="text-[11px] leading-5 text-slate-500">
+                        {pdfPlan
+                          ? `预计 ${pdfPlan.count} 页${pdfPlan.mode !== exportConfig.pdfPageMode ? '（单页过长，将自动按 A4 分页）' : ''}`
+                          : pdfPlanError}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onDownloadPDF}
+                        disabled={exportBusy || !pdfPlan}
+                        className="w-full flex items-center justify-center gap-2 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium py-2 px-4 rounded-xl border border-slate-200 transition duration-200 text-sm disabled:opacity-40"
+                      >
+                        <FileText className="w-4 h-4 text-orange-400" />
+                        导出 PDF 电子书
+                      </button>
 
                     {exportConfig.scale > 0 && (
-                      <button
-                        onClick={onDownloadZip}
-                        className="w-full flex items-center justify-center gap-2 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium py-2 px-4 rounded-xl border border-slate-200 transition duration-200 text-sm"
-                      >
-                        <Split className="w-4 h-4 text-green-400" />
-                        打包下载分段切片 (.zip)
-                      </button>
+                      <>
+                        <p className="text-[11px] leading-5 text-slate-500">
+                          {zipParts > 160
+                            ? `预计 ${zipParts} 段，超过 160 段上限，请增大切片高度。`
+                            : `预计 ${zipParts} 段，打包为一个 ZIP 文件。`}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={onDownloadZip}
+                          disabled={exportBusy || zipParts > 160}
+                          className="w-full flex items-center justify-center gap-2 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium py-2 px-4 rounded-xl border border-slate-200 transition duration-200 text-sm disabled:opacity-40"
+                        >
+                          <Split className="w-4 h-4 text-green-400" />
+                          打包下载分段切片 (.zip)
+                        </button>
+                      </>
                     )}
                   </div>
                 </details>
@@ -1538,38 +1602,35 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <div className="space-y-2.5 pt-4 border-t border-slate-200">
                   <div className="flex gap-2">
                     <button
+                      type="button"
                       onClick={onDownloadImage}
-                      className="flex-1 flex items-center justify-center gap-2 bg-linear-to-r from-primary-600 to-primary-500 hover:from-primary-700 hover:to-primary-600 text-white font-medium py-2 px-4 rounded-xl shadow-lg transition duration-200 text-sm"
+                      disabled={exportBusy}
+                      className="flex-1 flex items-center justify-center gap-2 bg-linear-to-r from-primary-600 to-primary-500 hover:from-primary-700 hover:to-primary-600 text-white font-medium py-2 px-4 rounded-xl shadow-lg transition duration-200 text-sm disabled:opacity-40"
                     >
                       <Download className="w-4 h-4" />
-                      下载图片
+                      导出并下载
                     </button>
                     <button
+                      type="button"
                       onClick={onCopyImage}
+                      disabled={exportBusy}
                       aria-label="复制 PNG 图片"
                       title="复制 PNG 图片"
-                      className="px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 transition-colors"
+                      className="px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 transition-colors disabled:opacity-40"
                     >
                       <Copy className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
                       onClick={onShareImage}
+                      disabled={exportBusy}
                       aria-label="系统分享 PNG 图片"
                       title="通过系统分享"
-                      className="px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 transition-colors"
+                      className="px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 transition-colors disabled:opacity-40"
                     >
                       <Share2 className="w-4 h-4" />
                     </button>
                   </div>
-                  {copyStatus && (
-                    <p
-                      role="status"
-                      aria-live="polite"
-                      className="text-xs text-slate-600"
-                    >
-                      {copyStatus}
-                    </p>
-                  )}
                 </div>
               </div>
             )}

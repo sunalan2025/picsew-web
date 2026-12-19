@@ -7,12 +7,31 @@
  */
 import { getCropRect } from './imageState.ts';
 
-export function loadImage(src: string): Promise<HTMLImageElement> {
+export function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
+  if (signal?.aborted)
+    return Promise.reject(new DOMException('操作已取消', 'AbortError'));
   return new Promise((resolve, reject) => {
     const img = new Image();
+    const cleanup = () => {
+      img.onload = null;
+      img.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      img.src = '';
+      reject(new DOMException('操作已取消', 'AbortError'));
+    };
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('图片读取失败'));
+    img.onload = () => {
+      cleanup();
+      resolve(img);
+    };
+    img.onerror = () => {
+      cleanup();
+      reject(new Error('图片读取失败'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     img.src = src;
   });
 }
@@ -177,29 +196,48 @@ export async function detectOverlapAsync(
   img1: CanvasImageSource,
   img2: CanvasImageSource,
   maxOverlapRatio = 1,
-  axis: StitchAxis = 'vertical'
+  axis: StitchAxis = 'vertical',
+  signal?: AbortSignal
 ): Promise<OverlapMatch> {
+  if (signal?.aborted)
+    throw new DOMException('操作已取消', 'AbortError');
   const s = sampleOverlap(img1, img2, maxOverlapRatio, axis);
   if (!s) return noMatch();
-  if (typeof Worker === 'undefined')
+  if (typeof Worker === 'undefined') {
+    if (signal?.aborted)
+      throw new DOMException('操作已取消', 'AbortError');
     return analyzeOverlapSamples(s.a, s.b, s.span, s.max, s.axis, s.scale);
+  }
   const worker = new Worker(new URL('./stitchWorker.ts', import.meta.url), {
     type: 'module',
   });
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      worker.terminate();
-      reject(new Error('接缝匹配超时，请手动精调'));
-    }, 20000);
-    worker.onmessage = (event) => {
+    const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+    const finish = (callback: () => void) => {
+      cleanup();
       worker.terminate();
-      resolve(event.data);
+      callback();
+    };
+    const onAbort = () =>
+      finish(() => reject(new DOMException('操作已取消', 'AbortError')));
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('接缝匹配超时，请手动精调')));
+    }, 20000);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    worker.onmessage = (event) => {
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      finish(() => resolve(event.data));
     };
     worker.onerror = () => {
-      clearTimeout(timer);
-      worker.terminate();
-      reject(new Error('接缝匹配失败'));
+      finish(() => reject(new Error('接缝匹配失败')));
     };
     worker.postMessage(s, [s.a.buffer, s.b.buffer]);
   });

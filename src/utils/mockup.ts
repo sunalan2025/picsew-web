@@ -3,7 +3,8 @@ import type { MockupConfig } from '../types';
 export function mockupOutputSize(
   width: number,
   height: number,
-  config: MockupConfig
+  config: MockupConfig,
+  scale = 1
 ) {
   if (config.device === 'none') return { width, height };
   if (config.rotation === 90 || config.rotation === 270)
@@ -16,13 +17,15 @@ export function mockupOutputSize(
         : config.device === 'android'
           ? 20 / 9
           : 2.16;
-  const bezel = config.borderWidth ?? (config.device === 'ipad' ? 32 : 18);
+  const bezel =
+    (config.borderWidth ?? (config.device === 'ipad' ? 32 : 18)) * scale;
+  const padding = config.padding * scale;
   return {
-    width: Math.floor(width + 2 * bezel + 2 * config.padding),
+    width: Math.floor(width + 2 * bezel + 2 * padding),
     height: Math.floor(
       (config.extendBottom ? height : width * aspect) +
         2 * bezel +
-        2 * config.padding
+        2 * padding
     ),
   };
 }
@@ -34,12 +37,14 @@ export function mockupOutputSize(
 export function drawMockup(
   targetCanvas: HTMLCanvasElement,
   contentCanvas: HTMLCanvasElement,
-  config: MockupConfig
+  config: MockupConfig,
+  scale = 1
 ) {
   const dimensions = mockupOutputSize(
     contentCanvas.width,
     contentCanvas.height,
-    config
+    config,
+    scale
   );
   if (
     dimensions.width > 30000 ||
@@ -56,10 +61,10 @@ export function drawMockup(
     bgGradientStart,
     bgGradientEnd,
     bgSolid,
-    padding,
     shadow,
     extendBottom,
   } = config;
+  const padding = config.padding * scale;
 
   if (device === 'none') {
     // Just copy content
@@ -101,8 +106,9 @@ export function drawMockup(
   }
   // Device Specifications
   const isTablet = device === 'ipad';
-  const bezel = config.borderWidth ?? (isTablet ? 32 : 18); // phone bezel: 18px, tablet: 32px
-  const cornerRadius = isTablet ? 36 : 48; // screen corner radius
+  const bezel =
+    (config.borderWidth ?? (isTablet ? 32 : 18)) * scale; // phone bezel: 18px, tablet: 32px
+  const cornerRadius = (isTablet ? 36 : 48) * scale; // screen corner radius
   const deviceCornerRadius = cornerRadius + bezel; // outer device corner radius
 
   // Target Screen dimensions
@@ -129,8 +135,8 @@ export function drawMockup(
   const deviceH = screenH + bezel * 2;
 
   // Calculate overall canvas dimensions
-  const canvasW = deviceW + padding * 2;
-  const canvasH = deviceH + padding * 2;
+  const canvasW = Math.floor(deviceW + padding * 2);
+  const canvasH = Math.floor(deviceH + padding * 2);
 
   let resized = false;
   // PERFORMANCE OPTIMIZATION:
@@ -167,14 +173,14 @@ export function drawMockup(
     // Draw blurred screenshot background
     ctx.save();
     ctx.globalAlpha = 0.45;
-    ctx.filter = 'blur(40px)';
+    ctx.filter = `blur(${40 * scale}px)`;
     // Scale image to cover canvas
-    const scale = Math.max(
+    const coverScale = Math.max(
       canvasW / contentCanvas.width,
       canvasH / contentCanvas.height
     );
-    const w = contentCanvas.width * scale;
-    const h = contentCanvas.height * scale;
+    const w = contentCanvas.width * coverScale;
+    const h = contentCanvas.height * coverScale;
     const x = (canvasW - w) / 2;
     const y = (canvasH - h) / 2;
     ctx.drawImage(contentCanvas, x, y, w, h);
@@ -189,8 +195,8 @@ export function drawMockup(
   if (shadow) {
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
-    ctx.shadowBlur = 30;
-    ctx.shadowOffsetY = 15;
+    ctx.shadowBlur = 30 * scale;
+    ctx.shadowOffsetY = 15 * scale;
     ctx.fillStyle = '#000000';
     ctx.beginPath();
     if (ctx.roundRect) {
@@ -215,7 +221,7 @@ export function drawMockup(
 
   // Outer bezel highlight (subtle metallic border)
   ctx.strokeStyle = '#32343c';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2 * scale;
   ctx.stroke();
   ctx.restore();
 
@@ -260,7 +266,7 @@ export function drawMockup(
   // --- Step 5: Draw Device Screen Glare & Inner Shadow ---
   ctx.save();
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.15)';
-  ctx.lineWidth = 1;
+  ctx.lineWidth = scale;
   ctx.beginPath();
   if (ctx.roundRect) {
     ctx.roundRect(screenX, screenY, screenW, screenH, cornerRadius);
@@ -315,8 +321,8 @@ export function drawMockup(
     ctx.beginPath();
     ctx.arc(
       screenX + screenW / 2,
-      screenY + bezel + 8,
-      Math.max(3, screenW * 0.012),
+      screenY + bezel + 8 * scale,
+      Math.max(3 * scale, screenW * 0.012),
       0,
       Math.PI * 2
     );
@@ -327,25 +333,25 @@ export function drawMockup(
     const notchH = bezel * 1.25;
     const notchX = screenX + (screenW - notchW) / 2;
     const notchY = screenY;
-    const notchR = 12;
+    const notchR = 12 * scale;
 
     ctx.beginPath();
     ctx.moveTo(notchX, notchY);
     // Draw notch with rounded bottom corners
-    ctx.lineTo(notchX + 5, notchY + notchH - 5);
+    ctx.lineTo(notchX + 5 * scale, notchY + notchH - 5 * scale);
     ctx.arcTo(
-      notchX + 5,
+      notchX + 5 * scale,
       notchY + notchH,
-      notchX + notchR + 5,
+      notchX + notchR + 5 * scale,
       notchY + notchH,
       notchR
     );
-    ctx.lineTo(notchX + notchW - notchR - 5, notchY + notchH);
+    ctx.lineTo(notchX + notchW - notchR - 5 * scale, notchY + notchH);
     ctx.arcTo(
-      notchX + notchW - 5,
+      notchX + notchW - 5 * scale,
       notchY + notchH,
-      notchX + notchW - 5,
-      notchY + notchH - 5,
+      notchX + notchW - 5 * scale,
+      notchY + notchH - 5 * scale,
       notchR
     );
     ctx.lineTo(notchX + notchW, notchY);
@@ -355,11 +361,11 @@ export function drawMockup(
     // Camera dot
     ctx.fillStyle = '#0a101f';
     ctx.beginPath();
-    ctx.arc(notchX + notchW * 0.65, notchY + notchH * 0.5, 4, 0, Math.PI * 2);
+    ctx.arc(notchX + notchW * 0.65, notchY + notchH * 0.5, 4 * scale, 0, Math.PI * 2);
     ctx.fill();
   } else if (device === 'ipad') {
     // Tablet Camera dot in bezel
-    const camSize = 5;
+    const camSize = 5 * scale;
     ctx.beginPath();
     ctx.arc(
       screenX + screenW / 2,
@@ -374,14 +380,14 @@ export function drawMockup(
   // --- Step 7: Draw iOS Home Indicator Bar (at bottom) ---
   if (!isTablet && (device === 'iphone15' || device === 'iphone14')) {
     const barW = screenW * 0.36;
-    const barH = 5;
+    const barH = 5 * scale;
     const barX = screenX + (screenW - barW) / 2;
-    const barY = screenY + screenH - 12;
+    const barY = screenY + screenH - 12 * scale;
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.75)'; // White pill bar
     ctx.beginPath();
     if (ctx.roundRect) {
-      ctx.roundRect(barX, barY, barW, barH, 2.5);
+      ctx.roundRect(barX, barY, barW, barH, 2.5 * scale);
     } else {
       ctx.rect(barX, barY, barW, barH);
     }
@@ -389,14 +395,14 @@ export function drawMockup(
   } else if (isTablet) {
     // iPad home bar is wider
     const barW = screenW * 0.28;
-    const barH = 6;
+    const barH = 6 * scale;
     const barX = screenX + (screenW - barW) / 2;
-    const barY = screenY + screenH - 14;
+    const barY = screenY + screenH - 14 * scale;
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
     ctx.beginPath();
     if (ctx.roundRect) {
-      ctx.roundRect(barX, barY, barW, barH, 3);
+      ctx.roundRect(barX, barY, barW, barH, 3 * scale);
     } else {
       ctx.rect(barX, barY, barW, barH);
     }

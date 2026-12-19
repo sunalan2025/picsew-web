@@ -15,9 +15,9 @@ const steps: { id: Stage; label: string; short: string; hint: string }[] = [
   },
   {
     id: 'save',
-    label: '保存图片',
+    label: '快速保存',
     short: '保存',
-    hint: '默认 PNG 清晰保存，其他格式放在更多保存选项里',
+    hint: '顶部快速保存使用当前设置；PDF 和分段在更多保存选项里',
   },
 ];
 export function QuickStart({
@@ -30,24 +30,33 @@ export function QuickStart({
   onStep: (stage: Stage) => void;
 }) {
   const active = steps.findIndex((step) => step.id === stage);
+  const activeStep = steps[active] ?? steps[0];
   return (
-    <nav aria-label="三步完成长图" className="quick-start">
-      {steps.map((step, index) => (
-        <button
-          key={step.id}
-          type="button"
-          disabled={!hasImages && index > 0}
-          aria-current={index === active ? 'step' : undefined}
-          title={step.hint}
-          onClick={() => onStep(step.id)}
-          className={index === active ? 'quick-step active' : 'quick-step'}
-        >
-          <span className="quick-step-number">
-            {index < active ? <Check className="h-3.5 w-3.5" /> : index + 1}
-          </span>
-          <span>{step.label}</span>
-        </button>
-      ))}
-    </nav>
+    <div className="quick-start-wrap">
+      <nav aria-label="三步完成长图" className="quick-start">
+        {steps.map((step, index) => (
+          <button
+            key={step.id}
+            type="button"
+            disabled={!hasImages && index > 0}
+            aria-current={index === active ? 'step' : undefined}
+            aria-label={step.label}
+            aria-describedby="quick-start-hint"
+            title={step.hint}
+            onClick={() => onStep(step.id)}
+            className={index === active ? 'quick-step active' : 'quick-step'}
+          >
+            <span className="quick-step-number">
+              {index < active ? <Check className="h-3.5 w-3.5" /> : index + 1}
+            </span>
+            <span className="hidden sm:inline">{step.label}</span>
+            <span className="sm:hidden">{step.short}</span>
+          </button>
+        ))}
+      </nav>
+      <p id="quick-start-hint" className="quick-start-hint">
+        {activeStep.hint}
+      </p>
+    </div>
   );
 }

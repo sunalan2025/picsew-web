@@ -2,6 +2,7 @@ import type { StitchAxis, OverlapMatch } from './stitching';
 interface SampleCandidate {
   v: number;
   error: number;
+  support: number;
 }
 
 /** Pure pixel matcher. Both buffers contain the final/initial edge band of size maxOverlap. */
@@ -55,7 +56,46 @@ export function analyzeOverlapSamples(
   if (!textureCount || texture / (textureCount * 3) < 1.2) return empty;
 
   const minimum = Math.max(5, Math.ceil(40 / scale));
-  if (maxOverlap < minimum) return empty;
+  // Search below the acceptance minimum as well. A repeated pattern can have a
+  // true 32 px seam and an exact 64 px alternative; ignoring the short seam
+  // would make the longer, wrong period look unambiguous.
+  const searchMinimum = Math.max(8, Math.ceil(12 / scale));
+  if (maxOverlap < minimum || maxOverlap < searchMinimum) return empty;
+
+  // Measure how much real texture each possible seam covers. A blank band can
+  // tie the genuine seam at zero error, but it must not outrank text or UI
+  // structure. Conversely, two textured periodic matches are genuinely
+  // ambiguous and must never be resolved by simply choosing the longer one.
+  const texturePrefix = (data: Uint8ClampedArray) => {
+    const prefix = new Float64Array(maxOverlap + 1);
+    for (let along = 1; along < maxOverlap; along++) {
+      let sum = 0;
+      let count = 0;
+      for (let orth = 2; orth < sampleSpan - 2; orth += 2) {
+        const current =
+          axis === 'vertical'
+            ? (along * sampleSpan + orth) * 4
+            : (orth * maxOverlap + along) * 4;
+        const previous =
+          axis === 'vertical' ? current - sampleSpan * 4 : current - 4;
+        sum +=
+          Math.abs(data[current] - data[previous]) +
+          Math.abs(data[current + 1] - data[previous + 1]) +
+          Math.abs(data[current + 2] - data[previous + 2]);
+        count++;
+      }
+      prefix[along + 1] =
+        prefix[along] + (count ? sum / (3 * count) : 0);
+    }
+    return prefix;
+  };
+  const textureA = texturePrefix(a);
+  const textureB = texturePrefix(b);
+  const supportAt = (overlap: number) => {
+    const fromA = textureA[maxOverlap] - textureA[maxOverlap - overlap];
+    const fromB = textureB[overlap] - textureB[0];
+    return (fromA + fromB) / (2 * overlap);
+  };
 
   const evaluate = (v: number): number => {
     const margin = Math.floor(v * 0.075);
@@ -98,24 +138,47 @@ export function analyzeOverlapSamples(
   // the one correct offset in text-rich or JPEG-compressed screenshots,
   // especially with fixed navigation bars. 340 candidates remain inexpensive.
   const candidates: SampleCandidate[] = [];
-  for (let v = minimum; v <= maxOverlap; v++) {
-    candidates.push({ v, error: evaluate(v) });
+  for (let v = searchMinimum; v <= maxOverlap; v++) {
+    candidates.push({ v, error: evaluate(v), support: supportAt(v) });
   }
-  // On sparse pages, short all-white bands can tie with the genuine seam
-  // at zero error. Among equally exact offsets prefer the longer supported
-  // region; long repetitive wallpaper still fails the ambiguity guard below.
-  candidates.sort((x, y) => x.error - y.error || y.v - x.v);
+  // Prefer a textured exact match over an equally exact blank band. Length is
+  // only the final tie-breaker; repeated tables can otherwise win by covering
+  // two identical periods instead of the true single-period overlap.
+  candidates.sort(
+    (x, y) => x.error - y.error || y.support - x.support || y.v - x.v
+  );
   const best = candidates[0];
-  // Compare non-neighbouring alternatives; repeated wallpapers produce many
-  // similarly scored offsets and must NOT trigger destructive auto-cropping.
-  const runner = candidates.find((x) => Math.abs(x.v - best.v) >= 3);
+  if (best.v < minimum || best.support < 0.6)
+    return { ...empty, error: best.error };
+
+  // If another non-neighbouring displacement matches almost as well and also
+  // covers real texture, the source is periodic. There is no pixel-only way to
+  // know which period is correct, so fail closed instead of silently deleting
+  // or duplicating content. A relative support floor ignores short blank
+  // alternatives in sparse documents without ignoring a shorter true period.
+  const ambiguityError = best.error + Math.max(0.15, best.error * 0.05);
+  const ambiguitySupport = Math.max(0.6, best.support * 0.65);
+  const ambiguous = candidates.some(
+    (candidate) =>
+      Math.abs(candidate.v - best.v) >= 3 &&
+      candidate.error <= ambiguityError &&
+      candidate.support >= ambiguitySupport
+  );
+  if (ambiguous) return { ...empty, error: best.error };
+
+  // Compare non-neighbouring alternatives that could actually be accepted.
+  // Sub-minimum candidates only participate in the ambiguity guard above.
+  const acceptedCandidates = candidates.filter(
+    (candidate) => candidate.v >= minimum
+  );
+  const runner = acceptedCandidates.find((x) => Math.abs(x.v - best.v) >= 3);
   const marginScore = runner ? runner.error - best.error : 255;
   // A very short blank portion often looks like another "perfect" match.
   // Compare a pixel-exact long seam with competitors that span at least 55%
   // of its content. A repeated wallpaper has several such long ties and is
   // still rejected. For the real eight PNG test, the right seams have error 0
   // but the global runner gaps range from 0.005 to ~3.8 because of white space.
-  const meaningfulRunner = candidates.find(
+  const meaningfulRunner = acceptedCandidates.find(
     (x) => Math.abs(x.v - best.v) >= 3 && x.v >= Math.floor(best.v * 0.55)
   );
   const exactLongMatch =

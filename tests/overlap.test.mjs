@@ -49,3 +49,63 @@ test('does not guess on edge strips too small to align', () => {
   const { a, b, span } = strips('horizontal', 64);
   assert.equal(findBestOverlapFromSamples(a, b, span, 30, 'horizontal'), 0);
 });
+test('rejects periodic table matches instead of choosing a longer false seam', () => {
+  const span = 96,
+    max = 220,
+    period = 88;
+  const a = new Uint8ClampedArray(max * span * 4);
+  const b = new Uint8ClampedArray(max * span * 4);
+  const tablePixel = (x, y) => {
+    const localX = x % period;
+    return [
+      (localX * 3 + y * 5) & 255,
+      (localX * 7 + y * 11) & 255,
+      (localX * 13 + y * 17) & 255,
+      255,
+    ];
+  };
+  for (let y = 0; y < span; y++)
+    for (let x = 0; x < max; x++) {
+      const index = (y * max + x) * 4;
+      a.set(tablePixel(x, y), index);
+      b.set(tablePixel(x + max - period, y), index);
+    }
+  const result = analyzeOverlapSamples(a, b, span, max, 'horizontal');
+  assert.equal(result.uncertain, true, JSON.stringify(result));
+  assert.equal(result.overlap, 0, JSON.stringify(result));
+});
+
+test('rejects a longer periodic seam when the true seam is below the acceptance minimum', () => {
+  const span = 64,
+    max = 88,
+    period = 32;
+  for (const axis of ['horizontal', 'vertical']) {
+    const width = axis === 'horizontal' ? max : span;
+    const height = axis === 'vertical' ? max : span;
+    const a = new Uint8ClampedArray(width * height * 4);
+    const b = new Uint8ClampedArray(width * height * 4);
+    const pixel = (along, across) => {
+      const local = along % period;
+      const ink = (local * 13 + across * 7) % 11 < 7;
+      return ink
+        ? [
+            (local * 3 + across * 5) & 255,
+            (local * 7 + across * 11) & 255,
+            (local * 13 + across * 17) & 255,
+            255,
+          ]
+        : [247, 248, 250, 255];
+    };
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const along = axis === 'horizontal' ? x : y;
+        const across = axis === 'horizontal' ? y : x;
+        const index = (y * width + x) * 4;
+        a.set(pixel(along, across), index);
+        b.set(pixel(along + max - period, across), index);
+      }
+    const result = analyzeOverlapSamples(a, b, span, max, axis);
+    assert.equal(result.uncertain, true, `${axis}: ${JSON.stringify(result)}`);
+    assert.equal(result.overlap, 0, `${axis}: ${JSON.stringify(result)}`);
+  }
+});

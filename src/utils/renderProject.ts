@@ -1,21 +1,31 @@
 import type { EditorProject } from './project';
-import { getStitchedLayout } from './imageState';
-import { drawAnchoredAnnotations, mapAnnotation } from './annotations';
-import { loadImage } from './stitching';
-import { drawStatusBar } from './statusBar';
-import { drawMockup, mockupOutputSize } from './mockup';
-import { drawWatermark } from './watermark';
+import { getStitchedLayout } from './imageState.ts';
+import { drawAnchoredAnnotations, mapAnnotation } from './annotations.ts';
+import { loadImage } from './stitching.ts';
+import { drawStatusBar } from './statusBar.ts';
+import { drawMockup, mockupOutputSize } from './mockup.ts';
+import { drawWatermark } from './watermark.ts';
 
 export const MAX_RENDER_PIXELS = 32_000_000;
 export function assertCanvasBudget(width: number, height: number) {
   if (width > 30000 || height > 30000 || width * height > MAX_RENDER_PIXELS)
     throw new Error('成品尺寸过大，请减小导出宽度或分段导出。');
 }
+export function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted)
+    throw new DOMException('操作已取消', 'AbortError');
+}
+export interface RenderOptions {
+  signal?: AbortSignal;
+  onProgress?: (completed: number, total: number) => void;
+}
 /** Pure final composition. Editing guides, hover marks and tool state never enter this renderer. */
 export async function renderProject(
   project: EditorProject,
-  region?: { y: number; height: number; padded?: boolean }
+  region?: { y: number; height: number; padded?: boolean },
+  options: RenderOptions = {}
 ): Promise<HTMLCanvasElement> {
+  throwIfAborted(options.signal);
   const layout = getStitchedLayout(
     project.images,
     project.overlaps,
@@ -39,11 +49,15 @@ export async function renderProject(
     // Include neighboring pixels so blur and mosaic kernels match full-image rendering at tile boundaries.
     const start = Math.max(0, region.y - 64),
       end = Math.min(fullHeight, region.y + region.height + 64);
-    const buffer = await renderProject(project, {
-      y: start,
-      height: end - start,
-      padded: true,
-    });
+    const buffer = await renderProject(
+      project,
+      {
+        y: start,
+        height: end - start,
+        padded: true,
+      },
+      options
+    );
     const tile = document.createElement('canvas');
     tile.width = buffer.width;
     tile.height = region.height;
@@ -76,13 +90,16 @@ export async function renderProject(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.translate(0, -offset);
   ctx.scale(ratio, ratio);
-  for (const pos of layout.placements) {
+  for (let index = 0; index < layout.placements.length; index++) {
+    const pos = layout.placements[index];
     if (
       (pos.y + pos.height) * ratio < offset ||
       pos.y * ratio > offset + outputHeight
     )
       continue;
-    const source = await loadImage(pos.image.src);
+    throwIfAborted(options.signal);
+    const source = await loadImage(pos.image.src, options.signal);
+    throwIfAborted(options.signal);
     ctx.drawImage(
       source,
       pos.crop.left,
@@ -96,6 +113,7 @@ export async function renderProject(
     );
     // Release this decoded image before loading another one.
     source.src = '';
+    options.onProgress?.(index + 1, layout.placements.length);
   }
   if (project.statusBar.enabled && project.direction === 'vertical')
     drawStatusBar(
@@ -123,11 +141,13 @@ export async function renderProject(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   let final = canvas;
   if (project.mockup.device !== 'none') {
+    throwIfAborted(options.signal);
     const size = mockupOutputSize(canvas.width, canvas.height, project.mockup);
     assertCanvasBudget(size.width, size.height);
     final = document.createElement('canvas');
     drawMockup(final, canvas, project.mockup);
   }
+  throwIfAborted(options.signal);
   drawWatermark(
     final,
     project.watermark,
@@ -142,7 +162,7 @@ export async function renderProject(
   return final;
 }
 
-export function projectOutputSize(project: EditorProject) {
+export function projectContentSize(project: EditorProject) {
   const layout = getStitchedLayout(
     project.images,
     project.overlaps,
@@ -158,18 +178,58 @@ export function projectOutputSize(project: EditorProject) {
     height: Math.max(1, Math.floor(layout.height * ratio)),
   };
 }
-export async function exportSource(project: EditorProject) {
-  const size = projectOutputSize(project);
-  if (
-    (size.width * size.height <= MAX_RENDER_PIXELS &&
-      Math.max(size.width, size.height) <= 30000) ||
-    project.mockup.device !== 'none'
-  ) {
-    const canvas = await renderProject(project);
+
+/** Final encoded pixel dimensions, including export-width scaling and device framing. */
+export function projectOutputSize(project: EditorProject) {
+  const content = projectContentSize(project);
+  return mockupOutputSize(content.width, content.height, project.mockup);
+}
+
+export async function exportSource(
+  project: EditorProject,
+  options: RenderOptions = {}
+) {
+  throwIfAborted(options.signal);
+  const contentSize = projectContentSize(project);
+  const outputSize = projectOutputSize(project);
+  if (project.mockup.device !== 'none') {
+    assertCanvasBudget(outputSize.width, outputSize.height);
+    const canvas = await renderProject(project, undefined, options);
     return {
       width: canvas.width,
       height: canvas.height,
       tile: async (y: number, height: number) => {
+        throwIfAborted(options.signal);
+        const tile = document.createElement('canvas');
+        tile.width = canvas.width;
+        tile.height = height;
+        tile
+          .getContext('2d')!
+          .drawImage(
+            canvas,
+            0,
+            y,
+            canvas.width,
+            height,
+            0,
+            0,
+            canvas.width,
+            height
+          );
+        return tile;
+      },
+    };
+  }
+  if (
+    contentSize.width * contentSize.height <= MAX_RENDER_PIXELS &&
+    Math.max(contentSize.width, contentSize.height) <= 30000
+  ) {
+    const canvas = await renderProject(project, undefined, options);
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      tile: async (y: number, height: number) => {
+        throwIfAborted(options.signal);
         const tile = document.createElement('canvas');
         tile.width = canvas.width;
         tile.height = height;
@@ -191,8 +251,9 @@ export async function exportSource(project: EditorProject) {
     };
   }
   return {
-    ...size,
-    tile: (y: number, height: number) => renderProject(project, { y, height }),
+    ...contentSize,
+    tile: (y: number, height: number) =>
+      renderProject(project, { y, height }, options),
   };
 }
 

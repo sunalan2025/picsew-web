@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawnNpm, stopProcessTree } from './spawnNpm.mjs';
 import { chromium } from 'playwright';
 
 // Issue #102: seam values are next-image source pixels, not output pixels.
 // Exercise real gestures, normalization after cropping, and downloaded pixels.
-const server = spawn(
-  'npm',
+const server = spawnNpm(
   [
     'run',
     'preview',
@@ -119,9 +118,27 @@ try {
         .click();
       // Let explicit source-selection scrolling and auto-fit timers settle.
       await page.waitForTimeout(600);
+      await page.locator('.workspace-processing').waitFor({ state: 'hidden' });
 
       const client = mobile ? await context.newCDPSession(page) : null;
       for (const startAlong of [300, 700]) {
+        if (mobile && vertical) {
+          await page.locator('.workspace-canvas .overflow-auto').evaluate(
+            (element, along) => {
+              const canvas = element.querySelector('canvas');
+              if (!canvas) return;
+              const canvasRect = canvas.getBoundingClientRect();
+              const viewRect = element.getBoundingClientRect();
+              const target =
+                canvasRect.top -
+                viewRect.top +
+                (along / canvas.height) * canvasRect.height;
+              element.scrollTop += target - viewRect.height / 2;
+            },
+            startAlong
+          );
+          await page.waitForTimeout(50);
+        }
         const rect = await canvas.boundingBox();
         const [width, height] = await dimensions();
         const zoom = vertical ? rect.height / height : rect.width / width;
@@ -165,6 +182,8 @@ try {
           `${direction}/${mobile ? 'touch' : 'mouse'}: 150 output pixels must adjust 60 source pixels at 2.5x scale`
         );
         await waitDimensions(1150 - (before + 60) * 2.5);
+        // The dimension change lands before the pointer-up history commit.
+        await page.waitForTimeout(100);
       }
       await client?.detach();
 
@@ -193,7 +212,7 @@ try {
 
       await dock.getByRole('button', { name: '导出', exact: true }).click();
       const downloaded = page.waitForEvent('download');
-      await page.getByRole('button', { name: /下载图片/ }).click();
+      await page.getByRole('button', { name: /导出并下载/ }).click();
       const stream = await (await downloaded).createReadStream();
       const chunks = [];
       for await (const chunk of stream) chunks.push(chunk);
@@ -226,11 +245,81 @@ try {
     }
     await context.close();
   }
+
+  const periodicContext = await browser.newContext({
+    viewport: { width: 1340, height: 900 },
+    serviceWorkers: 'block',
+  });
+  const periodicPage = await periodicContext.newPage();
+  await periodicPage.goto('http://127.0.0.1:4174/');
+  const periodicFiles = await periodicPage.evaluate(() => {
+    const width = 844,
+      height = 390,
+      period = 337,
+      fullWidth = width + period;
+    const full = document.createElement('canvas');
+    full.width = fullWidth;
+    full.height = height;
+    const context = full.getContext('2d');
+    context.fillStyle = '#f8fafc';
+    context.fillRect(0, 0, fullWidth, height);
+    context.font = '16px system-ui';
+    for (let start = 0; start < fullWidth; start += period) {
+      context.fillStyle = '#dbeafe';
+      context.fillRect(start, 0, period, 44);
+      context.fillStyle = '#0f172a';
+      context.fillText('Periodic table header', start + 16, 28);
+      for (let row = 0; row < 6; row++) {
+        const y = 52 + row * 52;
+        context.fillStyle = row % 2 ? '#ffffff' : '#eff6ff';
+        context.fillRect(start, y, period, 48);
+        context.strokeStyle = '#cbd5e1';
+        context.strokeRect(start, y, period, 48);
+        context.fillStyle = '#1e293b';
+        context.fillText(`Row ${row + 1}`, start + 16, y + 30);
+        context.fillText(`${row * 17 + 43}`, start + 210, y + 30);
+      }
+    }
+    return [0, period].map((offset, index) => {
+      const tile = document.createElement('canvas');
+      tile.width = width;
+      tile.height = height;
+      tile.getContext('2d').drawImage(full, offset, 0, width, height, 0, 0, width, height);
+      return {
+        name: `periodic-${index + 1}.png`,
+        mimeType: 'image/png',
+        data: tile.toDataURL('image/png').split(',')[1],
+      };
+    });
+  });
+  await periodicPage
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      periodicFiles.map((file) => ({
+        name: file.name,
+        mimeType: file.mimeType,
+        buffer: Buffer.from(file.data, 'base64'),
+      }))
+    );
+  await periodicPage.locator('.workspace-canvas canvas').waitFor();
+  await periodicPage.locator('.workspace-processing').waitFor({ state: 'hidden' });
+  const dock = periodicPage.getByRole('navigation', { name: '主要工具' });
+  await dock.getByRole('button', { name: '拼接', exact: true }).click();
+  await periodicPage.getByRole('button', { name: '水平拼接', exact: true }).click();
+  await periodicPage.locator('.workspace-processing').waitFor({ state: 'hidden' });
+  const periodicResult = await periodicPage.evaluate(() => ({
+    width: document.querySelector('.workspace-canvas canvas').width,
+    text: document.body.innerText,
+  }));
+  assert.ok(
+    periodicResult.width === 1351 ||
+      /待检查|不确定/.test(periodicResult.text),
+    'periodic tables must either stitch correctly or show a pending-seam warning'
+  );
+  console.log('PASS: periodic table ambiguity is corrected or explicitly flagged');
+  await periodicContext.close();
 } finally {
   await browser?.close();
-  try {
-    if (server.pid) process.kill(-server.pid, 'SIGTERM');
-  } catch {
-    /* already stopped */
-  }
+  stopProcessTree(server.pid);
 }

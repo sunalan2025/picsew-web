@@ -28,7 +28,7 @@ npm run lint
 npm test
 npm run build
 # Install the same isolated browser tooling used by CI.
-npm install --no-save --package-lock=false playwright@1.55.0
+npm install --no-save playwright@1.55.0
 npx playwright install chromium
 npm run test:browser
 ```
@@ -84,3 +84,59 @@ Issue #106's historical four-moderate report above is superseded for this depend
 - The follow-up passes the official-registry full/production audit (zero known advisories), lint, 59 unit tests, all five browser suites and Android debug compilation. App update notices, like service workers, require a secure context and browser support.
 - The Pages workflow now verifies the live homepage build marker and `build-info.json` against the deployed commit with bounded retries. This check runs on the GitHub runner after deployment; it checks the published revision, not the site's visual layout or real-device behavior.
 - Feature release `63a5a45` was published successfully in [Pages run #49](https://github.com/sunalan2025/picsew-web/actions/runs/43231752151), including the new live-revision verification step.
+
+## 2026-12-10: phase 0 data-safety remediation
+
+- Lift image and video import busy state to the app shell. Installed updates are blocked until the current import commits, and a second uploader instance cannot consume a queued system share while another import is still running.
+- Return structured file-import results. PWA share batches now remove only accepted files from IndexedDB, retain rejected files for an explicit retry or ignore action, and keep the share URL while work remains. Native Android partial imports remove accepted attachment indices instead of clearing or duplicating the whole batch.
+- Persist Android 7–9 SAF exports to an app-cache temporary file plus request metadata before opening the system picker. The selected destination is persisted before writing, allowing an interrupted copy to resume after process recreation. Legacy saves no longer use the web layer's fixed 180-second timeout; MediaStore saves retain it.
+- Add native pending-save discovery and discard hooks so a stale SAF task cannot block every later export. The web shell shows a recovery banner when an interrupted native save is detected.
+- Add browser regressions for update-during-import blocking and restoration of both images, busy-share queueing, partial-share retention and explicit ignore, interrupted-native-save discard, legacy timeout behavior, MediaStore timeout behavior and busy native responses.
+- `npm run check` passes with zero full/production advisories, lint, 62 unit tests and a production build. All six browser suites pass with the locked dependency tree and system Chromium. `npx cap sync android` succeeds. Local Android APK compilation is not verified in this environment because no JDK/`JAVA_HOME` is installed; API 26/28 process-death and system-picker acceptance remains required on a device or emulator.
+
+## 2026-12-10: phase 1 update, share and draft lifecycle remediation
+
+- Service-worker cache names now carry a numeric build sequence. Activation retains the actual previous build rather than relying on CacheStorage key order or lexical content-hash order, so old asset requests remain available offline across updates.
+- Inject one shared IndexedDB schema definition into both the app and service worker at build time. Schema changes therefore update the worker hash and cannot leave the share-target writer and editor using different database names, versions or stores.
+- Start draft Blob reads before a save enters the IndexedDB queue. A queued save can no longer lose its source image when the editor revokes the Blob URL while an earlier write is still running.
+- Recover a stale `?share=` URL from the oldest pending Inbox batch, repair the URL to the recovered ID, and remove it when no batch remains. Inbox read failures are surfaced instead of silently treated as no share.
+- Native Android shares are queued as independent batches with IDs, per-batch indices, truncation counts and unreadable-attempt counts. The web layer imports one batch at a time, retains rejected placeholders, removes only accepted zero-based attachment indices, and recovers the next batch after the current one is completed or explicitly ignored.
+- Mark an incoming batch consumed before asynchronous acknowledgement. This prevents the upload panel's normal close-after-import behavior from remounting an uploader and importing the same PWA share twice. Failed acknowledgements keep a stable retry action without reimporting accepted images; ignoring rejected files after a failed acknowledgement also clears the already-accepted files so the batch cannot reappear on refresh.
+- Add regressions for stale share-ID recovery, acknowledgement failure/retry without duplication, ignoring rejected files after a failed acknowledgement, native batch isolation and zero-based cleanup, draft Blob revocation while queued, queued Blob-read failure handling, deterministic previous-build cache retention and injected schema consistency.
+- `npm run check` passes with zero full/production advisories, lint, 62 unit tests and a production build. All six browser suites pass with system Chromium, and `npx cap sync android` succeeds. The temporary browser-only Playwright install was removed with `npm ci`; the locked tree audits clean. Local Android APK compilation remains unverified because no JDK/`java` command is installed, so native batch and SAF behavior still require device/emulator acceptance.
+
+## 2026-12-11: phase 2 mobile experience and discoverability
+
+- Rebuild the narrow-screen header around 44 px icon actions and a single-line save button. The brand text yields space below 380 px, the pending-seam action remains available without wrapping, and 320/360/390/430 px layouts are covered by browser measurements.
+- Remove the floating realignment button from the canvas gesture area. The same action remains in the stitch panel, so the previous canvas-center touch target now reaches the artwork directly.
+- Replace stacked banners with one prioritized notification region. Share retry/pending actions share a single notice, the region scrolls within a bounded height on short screens, and errors/warnings/information use distinct visual treatments.
+- Move help into a focus-trapped modal dialog with Escape/backdrop close, focus restoration and an inert background. Opening help no longer shrinks the canvas.
+- Add a visible current-step hint to the three-step guide, keep full accessible labels on compact mobile buttons, and expand mobile range inputs, color swatches, subtabs and panel actions to at least 44 px touch targets.
+- Make Dock group toggling compare the current group rather than the exact subtab. Clicking the active group closes the panel; reopening restores that group's last subtab. Panel titles and subtab hints now expose “裁剪与标注” and “外观与水印” more clearly.
+- Extend the existing crop and beginner browser suites with compact-header, touch-target, canvas pass-through, help-overlay, single-notification and Dock-memory regressions. All six browser suites pass with system Chromium.
+- `npm run check` and `npx cap sync android` pass after restoring the locked dependency tree. Local Android APK compilation and real-device mobile acceptance remain unverified because this environment has no JDK or attached device.
+
+## 2026-12-11: phase 3 export feedback, accessibility and release gate
+
+- Show both the original stitched content size and the final encoded pixel size. Final dimensions now use the same export-width ratio, device-frame padding/bezel, crop/extend mode and rotation as the renderer; PDF page counts and ZIP segment counts are previewed before export.
+- Add determinate seam/page/segment progress and cancellation for long stitching and export work. Cancelling a seam match leaves the project unchanged; cancelling alignment during an import keeps the accepted images with unreviewed seams. Aborted workers and image loads are terminated, and cancelled encoding cannot download a partial file.
+- Separate success, warning and error notices with distinct colors and icons. Success announcements use status semantics and auto-dismiss; export failures remain alert-level with recovery actions. Export progress is announced through a status region and progressbar.
+- Add `aria-pressed` to export format and PDF page-mode toggles, expose friendly color names before hex values, and label the header action “快速保存”. The export panel explains that quick save and export/download share the same format, width, mockup and watermark settings.
+- Run all six browser suites as a required step in the Pages deployment workflow before the artifact is uploaded. A browser regression failure now blocks publication.
+- Extend unit and browser regressions for final framed/rotated dimensions, PDF/ZIP count previews, pressed states, friendly color labels, success auto-dismiss, worker/render abortion, seam-match cancellation and export cancellation without a download.
+- `npm run check` passes with zero full/production advisories, lint, 63 unit tests and a production build. All six browser suites pass with system Chromium, and `npx cap sync android` succeeds. The temporary browser-only Playwright install was removed with `npm ci`; the locked tree audits clean. Local Android APK compilation and real-device acceptance remain unverified because no JDK or attached device is available.
+
+## 2026-12-11: periodic seam ambiguity fix
+
+- Add per-candidate texture support so blank bands cannot win solely through zero pixel error, and stop preferring a longer periodic match when a shorter textured match is equally valid.
+- Reject non-neighbouring, similarly scoring candidates that both cover sufficient texture. Sparse documents keep working because short, lower-texture alternatives are excluded by a relative support floor.
+- Search below the 40 px automatic-acceptance minimum so a true 12/16/32 px seam can still disqualify a longer exact period; sub-minimum seams are never auto-accepted.
+- Add deterministic periodic-table and sub-minimum-period regressions, plus benchmark assertions requiring zero wrong-seam acceptance and a visible pending-seam warning in the UI.
+- Secondary review covered 576 periodic fuzz cases across both axes, 12–88 px periods, 2–8× false/true ratios, and dense/sparse/very-sparse textures: wrong acceptance dropped from 24 to 0. The controlled 37-case/92-seam benchmark remains at 0% wrong acceptance and 18.5% strict automatic success.
+- `npm run check` passes with zero dependency advisories, lint, 65 unit tests and a production build. The complete browser regression suite passes, including draft restore, offline/share recovery, update activation, mobile layouts, export cancellation and the periodic-table UI warning.
+
+## 2026-12-19: release dependency and CI hardening
+
+- Upgrade Vite from 8.3.5 to 8.3.7 for the fixed development-server advisory and update the transitive `semver` dependency from 7.8.5 to 7.8.6. Full and production official-registry audits return zero known advisories.
+- Install temporary Playwright tooling without `--package-lock=false` in both browser workflows so CI keeps the locked Vite/React versions instead of upgrading them during test setup.
+- Re-run `npm run check`: zero advisories, lint, 65 unit tests and a production build all pass with Vite 8.3.7.

@@ -10,14 +10,22 @@ for (const [name, extra] of [
   ['all', []],
   ['production', ['--omit=dev']],
 ]) {
-  const result = spawnSync(
-    'npm',
-    ['audit', '--json', '--registry=https://registry.npmjs.org', ...extra],
-    {
-      encoding: 'utf8',
-      maxBuffer: 8 * 1024 * 1024,
-    }
-  );
+  const args = [
+    'audit',
+    '--json',
+    '--registry=https://registry.npmjs.org',
+    ...extra,
+  ];
+  const result = process.env.npm_execpath
+    ? spawnSync(process.execPath, [process.env.npm_execpath, ...args], {
+        encoding: 'utf8',
+        maxBuffer: 8 * 1024 * 1024,
+      })
+    : spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, {
+        encoding: 'utf8',
+        maxBuffer: 8 * 1024 * 1024,
+        shell: process.platform === 'win32',
+      });
   if (output)
     writeFileSync(resolve(output, `audit-${name}.json`), result.stdout || '{}');
   try {

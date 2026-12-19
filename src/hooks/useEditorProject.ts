@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { emptyProject, pushProject } from '../utils/project';
+import { emptyProject, projectsEqual, pushProject } from '../utils/project';
 import type { EditorProject, ProjectHistory } from '../utils/project';
 
 export function useEditorProject() {
@@ -28,6 +28,18 @@ export function useEditorProject() {
       if (src.startsWith('blob:')) knownAssets.current.add(src);
   }, [project, timeline]);
   const apply = (next: EditorProject, record: boolean) => {
+    // Live edits update `current` before commit; compare with the last committed snapshot.
+    if (
+      record &&
+      projectsEqual(history.current.entries[history.current.index], next)
+    ) {
+      group.current = null;
+      if (!projectsEqual(current.current, next)) {
+        current.current = next;
+        setProject(next);
+      }
+      return;
+    }
     current.current = next;
     setProject(next);
     if (record) {
@@ -100,6 +112,7 @@ export function useEditorProject() {
   return {
     ...project,
     project,
+    projectRef: current,
     commitState,
     replaceState: (
       images: EditorProject['images'],

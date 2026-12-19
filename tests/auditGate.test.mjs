@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -8,16 +8,22 @@ import { spawnSync } from 'node:child_process';
 function auditWithReport(report, status) {
   const dir = mkdtempSync(join(tmpdir(), 'picsew-audit-test-'));
   try {
-    const npm = join(dir, 'npm');
-    const json = JSON.stringify(report).replaceAll("'", "'\\''");
-    writeFileSync(npm, `#!/bin/sh\nprintf '%s' '${json}'\nexit ${status}\n`);
-    chmodSync(npm, 0o755);
+    const stub = join(dir, 'npm-stub.mjs');
+    writeFileSync(
+      stub,
+      "process.stdout.write(process.env.AUDIT_STUB_REPORT || ''); process.exit(Number(process.env.AUDIT_STUB_STATUS || 0));\n"
+    );
     return spawnSync(
       process.execPath,
       [resolve('scripts/audit-dependencies.mjs')],
       {
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+        env: {
+          ...process.env,
+          npm_execpath: stub,
+          AUDIT_STUB_REPORT: JSON.stringify(report),
+          AUDIT_STUB_STATUS: String(status),
+        },
       }
     );
   } finally {

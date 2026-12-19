@@ -1,4 +1,10 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, {
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useCallback,
+} from 'react';
 import {
   ZoomIn,
   ZoomOut,
@@ -127,6 +133,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const lastPointerType = useRef('mouse');
   // Zoom State
   const [zoom, setZoom] = useState<number>(1.0);
+  const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
 
   // Drawing & Dragging Interaction State
   const [isDrawing, setIsDrawing] = useState(false);
@@ -165,6 +172,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   // Image preloading cache (prevents browser decoding on every mousemove, unlocking 60fps drag performance)
   const imageCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const loadingPreview = useRef(new Set<string>());
+  const failedPreviewIds = useRef(new Set<string>());
   const decodeQueue = useRef<Promise<unknown>>(Promise.resolve());
   const previewScale = useRef(1);
   const currentImageIds = useRef(new Set(images.map((i) => i.id)));
@@ -346,10 +354,13 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         canvas.width = canvas.height = 0;
         imageCacheRef.current.delete(id);
       }
+    for (const id of failedPreviewIds.current)
+      if (!currentImageIds.current.has(id)) failedPreviewIds.current.delete(id);
     for (const image of images)
       if (
         !imageCacheRef.current.has(image.id) &&
-        !loadingPreview.current.has(image.id)
+        !loadingPreview.current.has(image.id) &&
+        !failedPreviewIds.current.has(image.id)
       ) {
         loadingPreview.current.add(image.id);
         decodeQueue.current = decodeQueue.current
@@ -381,8 +392,12 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               .drawImage(source, 0, 0, thumbnail.width, thumbnail.height);
             source.src = '';
             imageCacheRef.current.set(image.id, thumbnail);
+            failedPreviewIds.current.delete(image.id);
           })
-          .catch((error) => console.error('Preview decode failed', error))
+          .catch((error) => {
+            failedPreviewIds.current.add(image.id);
+            console.error('Preview decode failed', error);
+          })
           .finally(() => {
             loadingPreview.current.delete(image.id);
             lastStitchDepsRef.current = '';
@@ -644,7 +659,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     const shouldShowMockup = mockup.device !== 'none' && !isEditingMode;
 
     if (shouldShowMockup) {
-      drawMockup(canvasRef.current, baseStitchedCanvas, mockup);
+      drawMockup(canvasRef.current, baseStitchedCanvas, mockup, previewScale.current);
     } else {
       let resized = false;
       if (canvasRef.current.width !== baseStitchedCanvas.width) {
@@ -670,7 +685,14 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     }
     // Place watermarks above the final screenshot or mockup, not into the
     // cached stitching bitmap. This keeps previews and exported output equal.
-    drawWatermark(canvasRef.current, watermark);
+    drawWatermark(canvasRef.current, watermark, undefined, previewScale.current);
+    const width = canvasRef.current.width;
+    const height = canvasRef.current.height;
+    setCanvasSize((previous) =>
+      previous.width === width && previous.height === height
+        ? previous
+        : { width, height }
+    );
   }, [
     images,
     direction,
@@ -696,7 +718,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   renderPipelineRef.current = renderPipeline;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     renderPipeline();
   }, [renderPipeline]);
 
@@ -744,6 +766,37 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       : null;
   };
 
+  const mapAnnotationForPlacement = (
+    anno: Annotation,
+    placement: ReturnType<typeof getStitchedLayout>['placements'][number]
+  ) =>
+    mapAnnotation(
+      anno,
+      placement.scale,
+      placement.x - placement.crop.left * placement.scale,
+      placement.y - placement.crop.top * placement.scale
+    );
+
+  const findVisibleAnnotationPlacement = (
+    anno: Annotation,
+    placements: ReturnType<typeof getStitchedLayout>['placements']
+  ) => {
+    if (!anno.imageId) return undefined;
+    return placements.find((placement) => {
+      if ((placement.image.originalId ?? placement.image.id) !== anno.imageId)
+        return false;
+      const bounds = annotationBounds(
+        mapAnnotationForPlacement(anno, placement)
+      );
+      return (
+        bounds.right >= placement.x &&
+        bounds.left <= placement.x + placement.width &&
+        bounds.bottom >= placement.y &&
+        bounds.top <= placement.y + placement.height
+      );
+    });
+  };
+
   // --- Click & Drag Handling ---
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (textInput) {
@@ -756,36 +809,42 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
     if (activeTab === 'markup' && selectedTool === 'select') {
       const layout = getStitchedLayout(images, overlaps, gap, direction);
-      const hit = [...annotations].reverse().find((anno) => {
-        const p = layout.placements.find(
-          (p) => (p.image.originalId ?? p.image.id) === anno.imageId
-        );
-        if (anno.imageId && !p) return false;
-        const shown = p
-          ? mapAnnotation(
-              anno,
-              p.scale,
-              p.x - p.crop.left * p.scale,
-              p.y - p.crop.top * p.scale
+      let hit: Annotation | undefined;
+      let hitPlacement:
+        | ReturnType<typeof getStitchedLayout>['placements'][number]
+        | undefined;
+      for (const anno of [...annotations].reverse()) {
+        const candidates = anno.imageId
+          ? layout.placements.filter(
+              (placement) =>
+                (placement.image.originalId ?? placement.image.id) ===
+                anno.imageId
             )
-          : anno;
-        const b = annotationBounds(shown);
-        return (
-          coords.x >= b.left - 8 &&
-          coords.x <= b.right + 8 &&
-          coords.y >= b.top - 8 &&
-          coords.y <= b.bottom + 8
-        );
-      });
+          : [undefined];
+        for (const placement of candidates) {
+          const shown = placement
+            ? mapAnnotationForPlacement(anno, placement)
+            : anno;
+          const bounds = annotationBounds(shown);
+          if (
+            coords.x >= bounds.left - 8 &&
+            coords.x <= bounds.right + 8 &&
+            coords.y >= bounds.top - 8 &&
+            coords.y <= bounds.bottom + 8
+          ) {
+            hit = anno;
+            hitPlacement = placement;
+            break;
+          }
+        }
+        if (hit) break;
+      }
       onSelectAnnotation(hit?.id ?? null);
       if (hit) {
-        const p = layout.placements.find(
-          (p) => (p.image.originalId ?? p.image.id) === hit.imageId
-        );
         annotationDragRef.current = {
           original: hit,
           start: coords,
-          scale: p?.scale ?? 1,
+          scale: hitPlacement?.scale ?? 1,
         };
       }
       return;
@@ -1398,23 +1457,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   (a) => a.id === selectedAnnotationId
                 );
                 if (!anno) return null;
-                const p = getStitchedLayout(
+                const layout = getStitchedLayout(
                   images,
                   overlaps,
                   gap,
                   direction
-                ).placements.find(
-                  (p) => (p.image.originalId ?? p.image.id) === anno.imageId
                 );
+                const p = findVisibleAnnotationPlacement(anno, layout.placements);
                 const b = annotationBounds(
-                  p
-                    ? mapAnnotation(
-                        anno,
-                        p.scale,
-                        p.x - p.crop.left * p.scale,
-                        p.y - p.crop.top * p.scale
-                      )
-                    : anno
+                  p ? mapAnnotationForPlacement(anno, p) : anno
                 );
                 return (
                   <div
@@ -1459,12 +1510,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               }}
               style={{
                 touchAction: 'none',
-                width: canvasRef.current
-                  ? `${canvasRef.current.width * zoom}px`
-                  : 'auto',
-                height: canvasRef.current
-                  ? `${canvasRef.current.height * zoom}px`
-                  : 'auto',
+                width: canvasSize.width ? `${canvasSize.width * zoom}px` : 'auto',
+                height: canvasSize.height ? `${canvasSize.height * zoom}px` : 'auto',
                 imageRendering: zoom > 1.0 ? 'pixelated' : 'auto',
               }}
               className={`shadow-2xl rounded-sm border border-primary-500/10 ${cursorClass()}`}
@@ -1475,8 +1522,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               <div
                 className="absolute bg-slate-50 border border-primary-500 rounded-lg p-2 shadow-2xl z-50 flex flex-col gap-1.5"
                 style={{
-                  left: `${(textInput.x / (canvasRef.current?.width || 1)) * 100}%`,
-                  top: `${(textInput.y / (canvasRef.current?.height || 1)) * 100}%`,
+                  left: `${(textInput.x / (canvasSize.width || 1)) * 100}%`,
+                  top: `${(textInput.y / (canvasSize.height || 1)) * 100}%`,
                   transform: `scale(${zoom})`,
                   transformOrigin: 'top left',
                 }}

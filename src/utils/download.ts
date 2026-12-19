@@ -5,7 +5,13 @@ interface NativeResult {
   message: string;
 }
 interface AndroidBridge {
-  saveFile?: (base64: string, mime: string, name: string, id: string) => void;
+  getSaveMode?: () => string;
+  saveFile?: (
+    base64: string,
+    mime: string,
+    name: string,
+    id: string
+  ) => string | void;
   saveBase64File: (base64: string, mime: string, name: string) => void;
 }
 export async function downloadBlob(
@@ -29,9 +35,11 @@ export async function downloadBlob(
       return '文件已交给系统保存，请查看系统提示';
     }
     const id = crypto.randomUUID();
+    const saveMode = bridge.getSaveMode?.();
     return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const clear = () => {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         window.removeEventListener('picsew-export-result', onResult);
       };
       const onResult = (event: Event) => {
@@ -50,13 +58,21 @@ export async function downloadBlob(
         else if (result.success) resolve(result.message);
         else reject(new Error(result.message));
       };
-      const timer = setTimeout(() => {
-        clear();
-        reject(new Error('未收到系统保存结果，请检查文件保存窗口'));
-      }, 180000);
       window.addEventListener('picsew-export-result', onResult);
       try {
-        bridge.saveFile!(base64, mime, name, id);
+        if (saveMode !== 'legacy')
+          timer = setTimeout(() => {
+            clear();
+            reject(new Error('未收到系统保存结果，请检查文件保存窗口'));
+          }, 180000);
+        const status = bridge.saveFile!(base64, mime, name, id);
+        if (status === 'busy') throw new Error('请先完成上一个文件的保存');
+        // The legacy SAF picker has no deterministic duration. Its native layer
+        // now persists pending output and reports the final result explicitly.
+        if (status === 'legacy' && timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
       } catch (error) {
         clear();
         reject(error);

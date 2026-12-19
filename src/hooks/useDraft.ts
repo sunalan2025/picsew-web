@@ -110,14 +110,30 @@ export function useDraft(
       }
     },
     restore: () => {
-      if (pending) {
-        restore(pending.project);
-        setPending(null);
-        setReady(true);
-      }
+      if (!pending) return;
+      if (
+        latest.current.images.length &&
+        !window.confirm('当前项目已有图片，恢复草稿会替换当前内容。是否继续？')
+      )
+        return;
+      restore(pending.project);
+      setPending(null);
+      setReady(true);
     },
     discard: async () => {
+      const draft = pending;
       await deleteDraft();
+      if (draft) {
+        const currentSources = new Set(
+          latest.current.images.map((image) => image.src)
+        );
+        for (const image of draft.project.images)
+          if (
+            image.src.startsWith('blob:') &&
+            !currentSources.has(image.src)
+          )
+            URL.revokeObjectURL(image.src);
+      }
       setPending(null);
       setReady(true);
     },

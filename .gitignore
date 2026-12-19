@@ -33,3 +33,6 @@ Picsew_v1.0.0.apk
 
 # Local dependency audit reports
 .audit/
+
+# Local evaluation datasets and generated benchmark artifacts
+.cache/

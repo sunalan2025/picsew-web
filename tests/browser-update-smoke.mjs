@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { resolve, extname } from 'node:path';
+import { resolve, extname, sep } from 'node:path';
 import { chromium } from 'playwright';
 
 // Serve real production assets under the same subpath as Pages, then install
@@ -25,20 +25,20 @@ const server = createServer(async (request, response) => {
     const name = pathname.slice(base.length) || 'index.html';
     let body;
     if (name === 'assets/previous-build.js') {
-      if (version !== 1) throw new Error('removed from new deployment');
+      if (version !== 2) throw new Error('removed from new deployment');
       body = Buffer.from('export default "previous build asset";');
     } else {
       const file = resolve(dist, name);
-      if (!file.startsWith(dist + '/')) throw new Error('outside dist');
+      if (!file.startsWith(dist + sep)) throw new Error('outside dist');
       body = await readFile(file);
       if (name === 'sw.js') {
         let worker = body
           .toString()
           .replace(
             /const CACHE = ['"][^'"]+['"];/,
-            `const CACHE = 'picsew-update-test-${version}';`
+            `const CACHE = 'picsew-${1000 + version}-${version === 1 ? 'z' : 'a'}';`
           );
-        if (version === 1)
+        if (version === 2)
           worker = worker.replace(
             'const FILES = [',
             'const FILES = ["./assets/previous-build.js",'
@@ -60,6 +60,10 @@ await new Promise((resolve, reject) => {
   server.once('error', reject);
   server.listen(4178, '127.0.0.1', resolve);
 });
+const workerSource = await readFile(resolve('dist/sw.js'), 'utf8');
+assert.match(workerSource, /const DB_NAME = 'picsew-local'/);
+assert.match(workerSource, /const DB_VERSION = 1/);
+assert.match(workerSource, /const DB_STORES = \["projects","inbox"\]/);
 let browser;
 try {
   browser = await chromium.launch({
@@ -109,6 +113,56 @@ try {
   });
   const notice = page.getByRole('complementary', { name: '应用更新' });
   await notice.waitFor();
+  const updateButton = notice.getByRole('button', { name: '更新并重新打开' });
+  assert.equal(await updateButton.isDisabled(), false);
+  await page.getByRole('button', { name: '添加图片', exact: true }).click();
+  await page.evaluate(() => {
+    window.__originalDecode = HTMLImageElement.prototype.decode;
+    window.__releaseDecode = null;
+    HTMLImageElement.prototype.decode = function (...args) {
+      if (!window.__delayNextDecode)
+        return window.__originalDecode.apply(this, args);
+      window.__delayNextDecode = false;
+      return new Promise((resolve, reject) => {
+        window.__releaseDecode = () =>
+          window.__originalDecode.apply(this, args).then(resolve, reject);
+      });
+    };
+    window.__delayNextDecode = true;
+  });
+  const second = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#2563eb';
+    ctx.fillRect(0, 0, 240, 360);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'second-screenshot.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(second, 'base64'),
+  });
+  await page.waitForFunction(() => typeof window.__releaseDecode === 'function');
+  assert.equal(
+    await updateButton.isDisabled(),
+    true,
+    'an installed update must wait for an in-progress image import'
+  );
+  await page.evaluate(() => window.__releaseDecode());
+  await page.waitForFunction(
+    () =>
+      !!document.querySelector('.workspace-canvas canvas') &&
+      !document.querySelector('.workspace-processing')
+  );
+  assert.equal(await updateButton.isDisabled(), false);
+  await page.evaluate(() => {
+    HTMLImageElement.prototype.decode = window.__originalDecode;
+    delete window.__originalDecode;
+    delete window.__releaseDecode;
+    delete window.__delayNextDecode;
+  });
   await page
     .getByRole('navigation', { name: '主要工具' })
     .getByRole('button', { name: '美化', exact: true })
@@ -120,6 +174,7 @@ try {
   ]);
   await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
   await page.locator('.workspace-canvas canvas').waitFor();
+  await page.getByText('2 张图片', { exact: true }).waitFor();
   await page
     .getByRole('navigation', { name: '主要工具' })
     .getByRole('button', { name: '美化', exact: true })
@@ -183,8 +238,8 @@ try {
   await page.getByRole('button', { name: '恢复草稿', exact: true }).waitFor();
   const keys = await page.evaluate(() => caches.keys());
   assert.deepEqual(keys.filter((key) => key.startsWith('picsew-')).sort(), [
-    'picsew-update-test-2',
-    'picsew-update-test-3',
+    'picsew-1002-a',
+    'picsew-1003-a',
   ]);
   assert.deepEqual(errors, []);
   console.log(
