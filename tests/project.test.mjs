@@ -8,6 +8,8 @@ import { commonEdgeBands } from '../src/utils/fixedBars.ts';
 import {
   projectContentSize,
   projectOutputSize,
+  maximumExportWidthForProject,
+  previewScaleFor,
 } from '../src/utils/renderProject.ts';
 
 const image = (id, extra = {}) => ({
@@ -205,4 +207,49 @@ test('final output size includes export-width scaling, framing, and rotation', (
     }),
     { width: 260, height: 494 }
   );
+});
+
+test('export recovery keeps the largest safe width instead of halving it', () => {
+  const project = emptyProject();
+  project.images = [image('tall', { width: 1080, height: 33996 })];
+  assert.equal(maximumExportWidthForProject(project), 953);
+  project.images = [image('tall', { width: 1080, height: 32043 })];
+  assert.equal(maximumExportWidthForProject(project), 1011);
+  project.images = [image('small', { width: 400, height: 600 })];
+  assert.equal(maximumExportWidthForProject(project), 400);
+});
+
+test('long previews keep usable width while respecting preview budgets', () => {
+  const scale = previewScaleFor(1080, 27383);
+  assert.ok(Math.floor(1080 * scale) >= 640);
+  assert.ok(1080 * 27383 * scale ** 2 <= 12_000_001);
+  assert.ok(Math.max(1080, 27383) * scale <= 16_384);
+});
+
+test('fixed-bar detection bridges changing recording controls inside a stable band', () => {
+  const width = 12;
+  const height = 200;
+  const topFrames = [0, 1, 2].map((frame) => {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      const changing = (y >= 10 && y < 106) || (y >= 107 && y < 110);
+      for (let x = 0; x < width; x++) {
+        const value = changing ? frame * 80 : 90;
+        data.set([value, value, value, 255], (y * width + x) * 4);
+      }
+    }
+    return data;
+  });
+  const bottomFrames = [0, 1, 2].map((frame) => {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const value = y < 140 ? frame * 80 : 90;
+        data.set([value, value, value, 255], (y * width + x) * 4);
+      }
+    }
+    return data;
+  });
+  assert.equal(commonEdgeBands(topFrames, width, height, 0.9).top, 0.9);
+  assert.equal(commonEdgeBands(bottomFrames, width, height, 0.9).bottom, 60 / height);
 });
