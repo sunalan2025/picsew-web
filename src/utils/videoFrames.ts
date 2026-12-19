@@ -1,7 +1,10 @@
 import type { StitchedImage } from '../types';
+import { commonEdgeBands } from './fixedBars.ts';
 
 const PREVIEW_WIDTH = 64;
 const PREVIEW_HEIGHT = 96;
+const BAR_SAMPLE_WIDTH = 48;
+const BAR_SAMPLE_HEIGHT = 240;
 const MAX_SCAN_FRAMES = 480;
 const MAX_REFINEMENTS = 48;
 
@@ -205,6 +208,62 @@ function awaitMediaEvent(
   });
 }
 
+function waitForPresentedFrame(
+  video: HTMLVideoElement,
+  seconds: number,
+  signal: AbortSignal
+): Promise<void> {
+  assertNotAborted(signal);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let videoFrameId = 0;
+    let paintFrameId = 0;
+    let secondPaintFrameId = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (videoFrameId && typeof video.cancelVideoFrameCallback === 'function')
+        video.cancelVideoFrameCallback(videoFrameId);
+      if (paintFrameId) cancelAnimationFrame(paintFrameId);
+      if (secondPaintFrameId) cancelAnimationFrame(secondPaintFrameId);
+      if (timer) clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException('用户已取消', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    const onVideoFrame = (_now: number, metadata: VideoFrameCallbackMetadata) => {
+      if (settled) return;
+      // A callback queued before the seek can report the previous frame. Do not
+      // let that stale presentation make extraction depend on browser timing.
+      if (Math.abs(metadata.mediaTime - seconds) <= 0.12) {
+        finish();
+      } else {
+        videoFrameId = video.requestVideoFrameCallback(onVideoFrame);
+      }
+    };
+    // A paused seek can emit `seeked` just before the new frame is presented.
+    // Wait for either the requested video frame or two paint cycles; some
+    // browsers do not emit requestVideoFrameCallback while paused.
+    timer = setTimeout(finish, 120);
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      videoFrameId = video.requestVideoFrameCallback(onVideoFrame);
+    }
+    paintFrameId = requestAnimationFrame(() => {
+      secondPaintFrameId = requestAnimationFrame(finish);
+    });
+  });
+}
+
 async function seekFrame(
   video: HTMLVideoElement,
   seconds: number,
@@ -213,12 +272,14 @@ async function seekFrame(
   assertNotAborted(signal);
   if (
     video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
-    Math.abs(video.currentTime - seconds) < 0.002
+    !video.seeking &&
+    Math.abs(video.currentTime - seconds) < 0.000001
   )
     return;
   await awaitMediaEvent(video, 'seeked', signal, () => {
     video.currentTime = seconds;
   });
+  await waitForPresentedFrame(video, seconds, signal);
   assertNotAborted(signal);
 }
 
@@ -230,6 +291,8 @@ export interface VideoExtractionResult {
   uncertainTransitions: number;
   /** True if the frame limit was reached before the video was fully examined. */
   truncated: boolean;
+  /** Detected repeated edge bars, in source pixels. */
+  fixedBars: { top: number; bottom: number };
 }
 
 export function selectVideoFramesWithinBudget<
@@ -238,7 +301,7 @@ export function selectVideoFramesWithinBudget<
   frames: T[],
   maxCount: number,
   usedPixels: number,
-  maxPixels = 80_000_000
+  maxPixels = 100_000_000
 ): { accepted: T[]; rejected: T[] } {
   const accepted: T[] = [];
   let pixels = usedPixels;
@@ -250,6 +313,51 @@ export function selectVideoFramesWithinBudget<
     pixels = next;
   }
   return { accepted, rejected: frames.slice(accepted.length) };
+}
+
+interface BarSample {
+  top: Uint8ClampedArray;
+  bottom: Uint8ClampedArray;
+}
+
+function applyDetectedFixedBars(
+  images: StitchedImage[],
+  samples: BarSample[],
+  stripHeight: number
+): { images: StitchedImage[]; fixedBars: { top: number; bottom: number } } {
+  if (images.length < 2 || samples.length !== images.length) {
+    return { images, fixedBars: { top: 0, bottom: 0 } };
+  }
+  const topRatio = commonEdgeBands(
+    samples.map((sample) => sample.top),
+    BAR_SAMPLE_WIDTH,
+    stripHeight,
+    0.9
+  ).top;
+  const bottomRatio = commonEdgeBands(
+    samples.map((sample) => sample.bottom),
+    BAR_SAMPLE_WIDTH,
+    stripHeight,
+    0.9
+  ).bottom;
+  const maximum = Math.floor(images[0].height * 0.2);
+  const top = Math.min(maximum, Math.round(topRatio * stripHeight));
+  const bottom = Math.min(maximum, Math.round(bottomRatio * stripHeight));
+  if (top < 8 && bottom < 8) {
+    return { images, fixedBars: { top: 0, bottom: 0 } };
+  }
+  return {
+    images: images.map((image, index) => ({
+      ...image,
+      // Keep the first screen's top bar and the final screen's bottom bar.
+      cropTop: index === 0 ? image.cropTop : Math.max(image.cropTop, top),
+      cropBottom:
+        index === images.length - 1
+          ? image.cropBottom
+          : Math.max(image.cropBottom, bottom),
+    })),
+    fixedBars: { top, bottom },
+  };
 }
 
 export async function extractVideoFrames(
@@ -325,6 +433,18 @@ export async function extractVideoFrames(
       willReadFrequently: true,
     });
     if (!frameCtx || !compareCtx) throw new Error('浏览器无法创建视频帧画布');
+    const barHeight = Math.min(BAR_SAMPLE_HEIGHT, height);
+    const topBarCanvas = document.createElement('canvas');
+    const bottomBarCanvas = document.createElement('canvas');
+    topBarCanvas.width = bottomBarCanvas.width = BAR_SAMPLE_WIDTH;
+    topBarCanvas.height = bottomBarCanvas.height = barHeight;
+    const topBarCtx = topBarCanvas.getContext('2d', { willReadFrequently: true });
+    const bottomBarCtx = bottomBarCanvas.getContext('2d', {
+      willReadFrequently: true,
+    });
+    if (!topBarCtx || !bottomBarCtx)
+      throw new Error('浏览器无法创建视频边栏画布');
+    const barSamples: BarSample[] = [];
 
     const scanTimes =
       range.singleFrameTime !== undefined
@@ -333,12 +453,47 @@ export async function extractVideoFrames(
 
     let considered = 0;
     let refinements = 0;
+    const refinedIntervals = new Set<string>();
     let uncertainTransitions = 0;
     let truncated = false;
     let previousAccepted: Uint8ClampedArray | null = null;
     let acceptedTime = 0;
+    let lastProgressAt = 0;
+    const reportProgress = (completed: number, total: number) => {
+      const now = performance.now();
+      if (completed === 0 || completed >= total || now - lastProgressAt >= 50) {
+        lastProgressAt = now;
+        onProgress(completed, total);
+      }
+    };
     const makeImage = async (time: number): Promise<void> => {
       frameCtx.drawImage(video, 0, 0, width, height);
+      topBarCtx.drawImage(
+        frameCanvas,
+        0,
+        0,
+        width,
+        barHeight,
+        0,
+        0,
+        BAR_SAMPLE_WIDTH,
+        barHeight
+      );
+      bottomBarCtx.drawImage(
+        frameCanvas,
+        0,
+        height - barHeight,
+        width,
+        barHeight,
+        0,
+        0,
+        BAR_SAMPLE_WIDTH,
+        barHeight
+      );
+      barSamples.push({
+        top: topBarCtx.getImageData(0, 0, BAR_SAMPLE_WIDTH, barHeight).data,
+        bottom: bottomBarCtx.getImageData(0, 0, BAR_SAMPLE_WIDTH, barHeight).data,
+      });
       const blob = await new Promise<Blob>((resolve, reject) =>
         frameCanvas.toBlob(
           (b) => (b ? resolve(b) : reject(new Error('帧编码失败'))),
@@ -386,23 +541,28 @@ export async function extractVideoFrames(
         const changed = frameDifference(previousAccepted, current);
         const endFrame = i === scanTimes.length - 1;
         // A fast scroll can jump beyond the matchable content region.
-        // Retry the midpoint before allowing a discontinuity.
+        // Retry the midpoint before allowing a discontinuity. Each interval is
+        // refined once; revisiting its endpoint must not insert the same
+        // midpoint repeatedly and make extraction depend on seek timing.
         const mayHaveLostContent =
           changed > 4 &&
           (motion.confidence === 'low' || motion.shift >= PREVIEW_HEIGHT * 0.5);
+        const refinementKey = `${acceptedTime.toFixed(6)}:${time.toFixed(6)}`;
         if (
           mayHaveLostContent &&
+          !refinedIntervals.has(refinementKey) &&
           refinements < MAX_REFINEMENTS &&
           scanTimes.length < MAX_SCAN_FRAMES + MAX_REFINEMENTS &&
           time - acceptedTime >= 0.18
         ) {
+          refinedIntervals.add(refinementKey);
           const middle = (acceptedTime + time) / 2;
           if (middle > acceptedTime + 0.065 && middle < time - 0.065) {
             scanTimes.splice(i, 0, middle);
             refinements++;
             // Revisit the newly inserted midpoint on the next iteration.
             // Without i--, the for-loop increment skips it and cannot heal gaps.
-            onProgress(i, scanTimes.length);
+            reportProgress(i, scanTimes.length);
             i--;
             continue;
           }
@@ -428,11 +588,20 @@ export async function extractVideoFrames(
           acceptedTime = time;
         }
       }
-      onProgress(i + 1, scanTimes.length);
+      reportProgress(i + 1, scanTimes.length);
     }
+    reportProgress(scanTimes.length, scanTimes.length);
     assertNotAborted(signal);
+    const cropped = applyDetectedFixedBars(images, barSamples, barHeight);
     completed = true;
-    return { images, considered, duration, uncertainTransitions, truncated };
+    return {
+      images: cropped.images,
+      considered,
+      duration,
+      uncertainTransitions,
+      truncated,
+      fixedBars: cropped.fixedBars,
+    };
   } finally {
     if (!completed) for (const image of images) URL.revokeObjectURL(image.src);
     video.pause();

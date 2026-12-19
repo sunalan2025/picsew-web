@@ -47,6 +47,7 @@ import {
   renderProject,
   exportSource,
   projectOutputSize,
+  maximumExportWidthForProject,
   throwIfAborted,
 } from './utils/renderProject';
 import { anchorAnnotation } from './utils/annotations';
@@ -789,23 +790,23 @@ function App() {
   };
 
   // --- Auto Stitching Logic ---
-  const handleAutoStitch = async () => {
-    if (images.length < 2) return;
+  const handleAutoStitch = async (sourceImages: StitchedImage[] = images) => {
+    if (sourceImages.length < 2) return;
     const sequence = ++imageChangeSequenceRef.current;
-    const controller = beginStitch(images.length - 1);
+    const controller = beginStitch(sourceImages.length - 1);
 
     try {
       const newOverlaps: number[] = [];
       const warnings: number[] = [];
       let previousImage: HTMLImageElement | null = null;
-      for (let i = 0; i < images.length - 1; i++) {
-        reportStitch(controller, i, images.length - 1);
+      for (let i = 0; i < sourceImages.length - 1; i++) {
+        reportStitch(controller, i, sourceImages.length - 1);
         const imgA: HTMLImageElement =
-          previousImage ?? (await loadImage(images[i].src, controller.signal));
-        const imgB = await loadImage(images[i + 1].src, controller.signal);
+          previousImage ?? (await loadImage(sourceImages[i].src, controller.signal));
+        const imgB = await loadImage(sourceImages[i + 1].src, controller.signal);
         const match = await detectOverlapAsync(
-          visibleImageSource(imgA, images[i]),
-          visibleImageSource(imgB, images[i + 1]),
+          visibleImageSource(imgA, sourceImages[i]),
+          visibleImageSource(imgB, sourceImages[i + 1]),
           undefined,
           direction,
           controller.signal
@@ -814,14 +815,14 @@ function App() {
         newOverlaps.push(match.overlap);
         if (match.confidence !== 'high') warnings.push(i);
         previousImage = imgB;
-        reportStitch(controller, i + 1, images.length - 1);
+        reportStitch(controller, i + 1, sourceImages.length - 1);
       }
 
       if (imageChangeSequenceRef.current !== sequence) return;
       // Automatic alignment must not unexpectedly erase manual cropping.
       commitState(
-        images,
-        clampOverlapsToVisibleImages(images, newOverlaps, direction),
+        sourceImages,
+        clampOverlapsToVisibleImages(sourceImages, newOverlaps, direction),
         editorProjectRef.current.annotations
       );
       setUncertainSeams(warnings);
@@ -906,40 +907,85 @@ function App() {
 
   const detectBars = async () => {
     try {
-      const samples = [];
-      for (const image of images.slice(0, 4)) {
-        const source = await loadImage(image.src),
-          canvas = document.createElement('canvas');
-        canvas.width = 48;
-        canvas.height = 240;
-        const ctx = canvas.getContext('2d')!;
-        ctx.drawImage(source, 0, 0, 48, 240);
-        samples.push(ctx.getImageData(0, 0, 48, 240).data);
+      const samples = images.slice(0, 4);
+      if (samples.length < 2) {
+        setBarSuggestion({ top: 0, bottom: 0 });
+        return;
+      }
+      const stripHeight = Math.min(
+        240,
+        ...samples.map((image) => image.height)
+      );
+      const topFrames: Uint8ClampedArray[] = [];
+      const bottomFrames: Uint8ClampedArray[] = [];
+      for (const image of samples) {
+        const source = await loadImage(image.src);
+        const top = document.createElement('canvas');
+        const bottom = document.createElement('canvas');
+        top.width = bottom.width = 48;
+        top.height = bottom.height = stripHeight;
+        top.getContext('2d')!.drawImage(
+          source,
+          0,
+          0,
+          image.width,
+          stripHeight,
+          0,
+          0,
+          48,
+          stripHeight
+        );
+        bottom.getContext('2d')!.drawImage(
+          source,
+          0,
+          image.height - stripHeight,
+          image.width,
+          stripHeight,
+          0,
+          0,
+          48,
+          stripHeight
+        );
+        topFrames.push(top.getContext('2d')!.getImageData(0, 0, 48, stripHeight).data);
+        bottomFrames.push(
+          bottom.getContext('2d')!.getImageData(0, 0, 48, stripHeight).data
+        );
         source.src = '';
       }
-      const bands = commonEdgeBands(samples, 48, 240);
-      setBarSuggestion(bands);
+      setBarSuggestion({
+        top: commonEdgeBands(topFrames, 48, stripHeight, 0.9).top,
+        bottom: commonEdgeBands(bottomFrames, 48, stripHeight, 0.9).bottom,
+      });
     } catch {
       showStatus('无法读取顶栏样本，请手动裁剪', 'warning');
     }
   };
   const applyBars = () => {
     if (!barSuggestion) return;
-    const next = images.map((image) => ({
+    const next = images.map((image, index) => ({
       ...image,
-      cropTop: clampCropValue(
-        image,
-        'cropTop',
-        Math.max(image.cropTop, Math.round(image.height * barSuggestion.top))
-      ),
-      cropBottom: clampCropValue(
-        image,
-        'cropBottom',
-        Math.max(
-          image.cropBottom,
-          Math.round(image.height * barSuggestion.bottom)
-        )
-      ),
+      cropTop:
+        index === 0
+          ? image.cropTop
+          : clampCropValue(
+              image,
+              'cropTop',
+              Math.max(
+                image.cropTop,
+                Math.round(image.height * barSuggestion.top)
+              )
+            ),
+      cropBottom:
+        index === images.length - 1
+          ? image.cropBottom
+          : clampCropValue(
+              image,
+              'cropBottom',
+              Math.max(
+                image.cropBottom,
+                Math.round(image.height * barSuggestion.bottom)
+              )
+            ),
     }));
     commitState(
       next,
@@ -948,6 +994,7 @@ function App() {
     );
     setUncertainSeams(next.slice(1).map((_, i) => i));
     setBarSuggestion(null);
+    void handleAutoStitch(next);
   };
 
   const rematchSeam = async (index: number) => {
@@ -1831,23 +1878,32 @@ function App() {
                 type="button"
                 className="workspace-notice-action"
                 onClick={() => {
-                  const width = getStitchedLayout(
+                  const layout = getStitchedLayout(
                     images,
                     overlaps,
                     gap,
                     direction
-                  ).width;
+                  );
+                  const currentWidth = exportConfig.width || layout.width;
+                  const safeWidth = Math.min(
+                    currentWidth,
+                    maximumExportWidthForProject(project)
+                  );
+                  if (safeWidth < 1 || safeWidth >= currentWidth) {
+                    setExportFailureAction('options');
+                    setCopyStatus(
+                      '当前尺寸无法通过限制，请在更多选项中选择分段导出或检查导出设置。'
+                    );
+                    return;
+                  }
                   setExportConfig({
                     ...exportConfig,
-                    width: Math.max(
-                      1,
-                      Math.floor((exportConfig.width || width) / 2)
-                    ),
+                    width: safeWidth,
                   });
                   setActiveTab('export');
                   setPanelOpen(true);
                   setCopyStatus(
-                    '已调低图片宽度，请再次点击快速保存；仍过大时可在更多选项中分段保存。'
+                    `已调整为 ${safeWidth} px 宽度，请再次点击快速保存。`
                   );
                   setExportFailed(false);
                 }}

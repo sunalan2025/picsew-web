@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeOverlapSamples, findBestOverlapFromSamples } from '../src/utils/stitching.ts';
+import { analyzeOverlapSamples, combineOverlapMatches, findBestOverlapFromSamples } from '../src/utils/stitching.ts';
 
 function color(x, y) {
   const v = (x * 27 + y * 51 + x * y * 17) % 256;
@@ -108,4 +108,54 @@ test('rejects a longer periodic seam when the true seam is below the acceptance 
     assert.equal(result.uncertain, true, `${axis}: ${JSON.stringify(result)}`);
     assert.equal(result.overlap, 0, `${axis}: ${JSON.stringify(result)}`);
   }
+});
+
+test('consensus overrides one systematically displaced sampling view', () => {
+  const result = combineOverlapMatches([
+    { overlap: 1475, confidence: 'high', error: 2.5, uncertain: false },
+    { overlap: 1403, confidence: 'high', error: 1.4, uncertain: false },
+    { overlap: 1403, confidence: 'medium', error: 1.7, uncertain: false },
+  ]);
+  assert.equal(result.overlap, 1403);
+  assert.equal(result.confidence, 'high');
+  assert.equal(result.uncertain, false);
+});
+
+test('agreeing suggested overlaps recover seams rejected by every single view', () => {
+  const result = combineOverlapMatches([
+    { overlap: 0, confidence: 'low', error: 1.1, uncertain: true, suggestedOverlap: 653 },
+    { overlap: 0, confidence: 'low', error: 0.9, uncertain: true, suggestedOverlap: 653 },
+    { overlap: 0, confidence: 'low', error: 1.0, uncertain: true, suggestedOverlap: 653 },
+  ]);
+  assert.equal(result.overlap, 653);
+  assert.equal(result.confidence, 'high');
+  assert.equal(result.uncertain, false);
+});
+
+test('agreeing medium views and one supporting suggestion are high confidence', () => {
+  const mediumConsensus = combineOverlapMatches([
+    { overlap: 1326, confidence: 'medium', error: 1.36, uncertain: false },
+    { overlap: 1326, confidence: 'medium', error: 1.1, uncertain: false },
+    { overlap: 1326, confidence: 'medium', error: 1.17, uncertain: false },
+  ]);
+  assert.equal(mediumConsensus.confidence, 'high');
+  assert.equal(mediumConsensus.uncertain, false);
+
+  const supported = combineOverlapMatches([
+    { overlap: 1449, confidence: 'medium', error: 0.92, uncertain: false },
+    { overlap: 0, confidence: 'low', error: 0.65, uncertain: true, suggestedOverlap: 1449 },
+    { overlap: 0, confidence: 'low', error: 0.46, uncertain: true },
+  ]);
+  assert.equal(supported.overlap, 1449);
+  assert.equal(supported.confidence, 'high');
+  assert.equal(supported.uncertain, false);
+});
+
+test('incompatible confident views fail closed instead of cropping silently', () => {
+  const result = combineOverlapMatches([
+    { overlap: 1475, confidence: 'high', error: 1, uncertain: false },
+    { overlap: 1403, confidence: 'high', error: 1, uncertain: false },
+  ]);
+  assert.equal(result.overlap, 0);
+  assert.equal(result.uncertain, true);
 });

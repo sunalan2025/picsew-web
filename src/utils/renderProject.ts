@@ -7,8 +7,15 @@ import { drawMockup, mockupOutputSize } from './mockup.ts';
 import { drawWatermark } from './watermark.ts';
 
 export const MAX_RENDER_PIXELS = 32_000_000;
+export const MAX_RENDER_EDGE = 30_000;
+export const MAX_PREVIEW_PIXELS = 12_000_000;
+export const MAX_PREVIEW_LONG_EDGE = 16_384;
 export function assertCanvasBudget(width: number, height: number) {
-  if (width > 30000 || height > 30000 || width * height > MAX_RENDER_PIXELS)
+  if (
+    width > MAX_RENDER_EDGE ||
+    height > MAX_RENDER_EDGE ||
+    width * height > MAX_RENDER_PIXELS
+  )
     throw new Error('成品尺寸过大，请减小导出宽度或分段导出。');
 }
 export function throwIfAborted(signal?: AbortSignal) {
@@ -222,7 +229,7 @@ export async function exportSource(
   }
   if (
     contentSize.width * contentSize.height <= MAX_RENDER_PIXELS &&
-    Math.max(contentSize.width, contentSize.height) <= 30000
+    Math.max(contentSize.width, contentSize.height) <= MAX_RENDER_EDGE
   ) {
     const canvas = await renderProject(project, undefined, options);
     return {
@@ -261,7 +268,38 @@ export async function exportSource(
 export function previewScaleFor(width: number, height: number) {
   return Math.min(
     1,
-    Math.sqrt(8_000_000 / Math.max(1, width * height)),
-    8192 / Math.max(1, width, height)
+    Math.sqrt(MAX_PREVIEW_PIXELS / Math.max(1, width * height)),
+    MAX_PREVIEW_LONG_EDGE / Math.max(1, width, height)
   );
+}
+
+/** Largest export width that satisfies both pixel and edge limits, including mockup framing. */
+export function maximumExportWidthForProject(project: EditorProject): number {
+  const layout = getStitchedLayout(
+    project.images,
+    project.overlaps,
+    project.gap,
+    project.direction
+  );
+  let low = 1;
+  let high = Math.max(1, layout.width);
+  let best = 0;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const size = projectOutputSize({
+      ...project,
+      exportConfig: { ...project.exportConfig, width: middle },
+    });
+    if (
+      size.width <= MAX_RENDER_EDGE &&
+      size.height <= MAX_RENDER_EDGE &&
+      size.width * size.height <= MAX_RENDER_PIXELS
+    ) {
+      best = middle;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return best;
 }

@@ -87,10 +87,10 @@ try {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   const checks = await page.evaluate(async () => {
-    const { detectOverlapDetailed, detectOverlapAsync } =
+    const { detectOverlapDetailed, detectOverlapAsync, detectOverlapVariantMatches } =
       await import('/src/utils/stitching.ts');
     const { emptyProject } = await import('/src/utils/project.ts');
-    const { renderProject, previewScaleFor } =
+    const { renderProject, previewScaleFor, maximumExportWidthForProject } =
       await import('/src/utils/renderProject.ts');
     const c = document.createElement('canvas');
     c.width = 400;
@@ -116,6 +116,13 @@ try {
     b.getContext('2d').drawImage(c, 0, 300, 400, 600, 0, 0, 200, 300);
     const match = detectOverlapDetailed(a, b),
       worker = await detectOverlapAsync(a, b);
+    const variantCount = detectOverlapVariantMatches(a, b).length;
+    const budgetProject = emptyProject();
+    budgetProject.images = [{
+      id: 'budget', name: 'budget', src: '', width: 1080, height: 33996,
+      cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0,
+    }];
+    const maxExportWidth = maximumExportWidthForProject(budgetProject);
     const p = emptyProject();
     p.images = [
       {
@@ -172,6 +179,8 @@ try {
     return {
       match,
       worker,
+      variantCount,
+      maxExportWidth,
       tileParity: expected.every((v, i) => actual[i] === v),
       renderAborted,
       workerAborted,
@@ -189,6 +198,8 @@ try {
     checks.match,
     'worker and synchronous matcher agree'
   );
+  assert.equal(checks.variantCount, 3, 'matcher must compare three independent sampling views');
+  assert.equal(checks.maxExportWidth, 953, 'size recovery must keep the largest safe export width');
   assert.ok(
     checks.tileParity,
     'tiled render and watermark match the full composition'
@@ -196,8 +207,12 @@ try {
   assert.equal(checks.renderAborted, true, 'an aborted render must not produce a canvas');
   assert.equal(checks.workerAborted, true, 'an aborted seam match must reject promptly');
   assert.ok(
-    3000 * 100000 * checks.previewScale ** 2 <= 8_000_001,
+    3000 * 100000 * checks.previewScale ** 2 <= 12_000_001,
     'preview respects memory budget'
+  );
+  assert.ok(
+    100000 * checks.previewScale <= 16_384,
+    'preview respects the long-edge budget'
   );
   console.log(
     'PASS: normalized matching, worker parity, bounded preview, tiled watermark parity'
@@ -212,6 +227,13 @@ try {
       8,
       new AbortController().signal,
       (n, total) => progress.push([n, total]),
+      { start: 0.4, end: 1.4 }
+    );
+    const repeat = await extractVideoFrames(
+      file,
+      8,
+      new AbortController().signal,
+      () => {},
       { start: 0.4, end: 1.4 }
     );
     const frame = await extractVideoFrames(
@@ -229,16 +251,43 @@ try {
     } catch (e) {
       aborted = e.name === 'AbortError';
     }
+    const frameHashes = async (frames) => Promise.all(
+      frames.map(async (image) => {
+        const bytes = await (await fetch(image.src)).arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, '0')
+        ).join('');
+      })
+    );
     const times = result.images.map((image) => image.videoTime),
+      repeatTimes = repeat.images.map((image) => image.videoTime),
+      hashes = await frameHashes(result.images),
+      repeatHashes = await frameHashes(repeat.images),
       single = frame.images.map((image) => image.videoTime);
-    for (const image of [...result.images, ...frame.images])
+    for (const image of [...result.images, ...repeat.images, ...frame.images])
       URL.revokeObjectURL(image.src);
-    return { times, single, aborted, progress: progress.length };
+    return {
+      times,
+      repeatTimes,
+      hashes,
+      repeatHashes,
+      considered: result.considered,
+      repeatConsidered: repeat.considered,
+      fixedBars: result.fixedBars,
+      single,
+      aborted,
+      progress: progress.length,
+    };
   });
   assert.ok(
     video.times.length > 0 && video.times.every((t) => t >= 0.4 && t <= 1.4)
   );
   assert.deepEqual(video.single, [1.2]);
+  assert.deepEqual(video.repeatTimes, video.times, 'repeated video extraction must select the same frames');
+  assert.deepEqual(video.repeatHashes, video.hashes, 'repeated video extraction must decode identical frame pixels');
+  assert.equal(video.repeatConsidered, video.considered, 'repeated video extraction must inspect the same intervals');
+  assert.ok(video.fixedBars && Number.isFinite(video.fixedBars.top) && Number.isFinite(video.fixedBars.bottom));
   assert.ok(video.aborted && video.progress > 0);
   console.log(
     'PASS: real WebM decoding, selected interval, exact supplemental frame, cancellation'

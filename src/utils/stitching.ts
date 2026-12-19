@@ -45,13 +45,20 @@ export interface OverlapMatch {
   error: number;
   /** Indicates a repeated pattern, a blank background, or a poor match. */
   uncertain: boolean;
+  /** Best candidate even when ambiguity prevented automatic acceptance. */
+  suggestedOverlap?: number;
 }
 
 let cachedCanvasA: HTMLCanvasElement | null = null;
 let cachedCanvasB: HTMLCanvasElement | null = null;
 
-export { analyzeOverlapSamples } from './overlapSamples.ts';
-import { analyzeOverlapSamples } from './overlapSamples.ts';
+import {
+  analyzeOverlapSamples,
+  combineOverlapMatches,
+  type OverlapSampleOptions,
+} from './overlapSamples.ts';
+
+export { analyzeOverlapSamples, combineOverlapMatches } from './overlapSamples.ts';
 /** Compatibility API used by the pre-existing UI and unit tests. */
 export function findBestOverlapFromSamples(
   a: Uint8ClampedArray,
@@ -63,12 +70,53 @@ export function findBestOverlapFromSamples(
   return analyzeOverlapSamples(a, b, sampleSpan, maxOverlap, axis).overlap;
 }
 
-function sampleOverlap(
+interface OverlapVariant {
+  crossMargin: number;
+  sampleSpan: number;
+  smoothing: boolean;
+  options: OverlapSampleOptions;
+}
+
+interface OverlapSample {
+  a: Uint8ClampedArray;
+  b: Uint8ClampedArray;
+  span: number;
+  max: number;
+  axis: StitchAxis;
+  scale: number;
+  options: OverlapSampleOptions;
+}
+
+// One broad smoothed view preserves the historical matcher behaviour. Two
+// native-pixel central views expose text detail that the broad view loses.
+const OVERLAP_VARIANTS: OverlapVariant[] = [
+  {
+    crossMargin: 0.1,
+    sampleSpan: 96,
+    smoothing: true,
+    options: { trim: 0.12, orthStep: 2 },
+  },
+  {
+    crossMargin: 0.25,
+    sampleSpan: 192,
+    smoothing: false,
+    options: { rowStart: 0.12, rowEnd: 0.88, trim: 0.2, orthStep: 4 },
+  },
+  {
+    crossMargin: 0.15,
+    sampleSpan: 192,
+    smoothing: false,
+    options: { rowStart: 0.05, rowEnd: 0.95, trim: 0.2, orthStep: 4 },
+  },
+];
+
+function sampleOverlapVariant(
   img1: CanvasImageSource,
   img2: CanvasImageSource,
-  maxOverlapRatio = 1,
-  axis: StitchAxis = 'vertical'
-) {
+  maxOverlapRatio: number,
+  axis: StitchAxis,
+  variant: OverlapVariant
+): OverlapSample | null {
   const dimensions = (source: CanvasImageSource) => {
     const image = source as HTMLImageElement;
     const canvas = source as HTMLCanvasElement;
@@ -85,8 +133,6 @@ function sampleOverlap(
   const acrossA = isVertical ? first.width : first.height;
   const acrossB = isVertical ? second.width : second.height;
   if (!alongA || !alongB || acrossA < 8 || acrossB < 8) return null;
-  // Previous implementation capped this at 600 pixels. Typical 2K-tall
-  // screen recordings may have >1500 pixels of genuine overlap.
   const maxOverlap = Math.min(
     3600,
     Math.floor(((alongA * acrossB) / acrossA) * 0.97),
@@ -94,10 +140,16 @@ function sampleOverlap(
     Math.floor(Math.min((alongA * acrossB) / acrossA, alongB) * maxOverlapRatio)
   );
   if (maxOverlap < 40) return null;
-  // Preserve full native pixel resolution along the stitching direction.
+  const crossA = Math.max(
+    1,
+    Math.floor(acrossA * (1 - 2 * variant.crossMargin))
+  );
+  const crossB = Math.max(
+    1,
+    Math.floor(acrossB * (1 - 2 * variant.crossMargin))
+  );
+  const sampleSpan = Math.min(variant.sampleSpan, crossA, crossB);
   const axisPixels = maxOverlap;
-  const sampleSpan = Math.min(96, acrossA, acrossB);
-  const scale = 1;
   if (!cachedCanvasA) cachedCanvasA = document.createElement('canvas');
   if (!cachedCanvasB) cachedCanvasB = document.createElement('canvas');
   const a = cachedCanvasA;
@@ -113,10 +165,8 @@ function sampleOverlap(
   if (!ctxA || !ctxB) return null;
   ctxA.clearRect(0, 0, width, height);
   ctxB.clearRect(0, 0, width, height);
-  // Both samples have the SAME dimension, regardless of original image size.
-  // Sample the central 80% of the orthogonal axis to avoid navigation rails.
-  const crossA = Math.max(1, Math.floor(acrossA * 0.8));
-  const crossB = Math.max(1, Math.floor(acrossB * 0.8));
+  ctxA.imageSmoothingEnabled = variant.smoothing;
+  ctxB.imageSmoothingEnabled = variant.smoothing;
   if (isVertical) {
     ctxA.drawImage(
       img1,
@@ -170,8 +220,46 @@ function sampleOverlap(
     span: sampleSpan,
     max: axisPixels,
     axis,
-    scale,
+    scale: 1,
+    options: {
+      ...variant.options,
+      orthStep: Math.max(1, Math.floor(sampleSpan / 48)),
+    },
   };
+}
+
+function sampleOverlapVariants(
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  maxOverlapRatio: number,
+  axis: StitchAxis
+): OverlapSample[] {
+  return OVERLAP_VARIANTS.map((variant) =>
+    sampleOverlapVariant(img1, img2, maxOverlapRatio, axis, variant)
+  ).filter((sample): sample is OverlapSample => sample !== null);
+}
+
+function analyzeOverlapSample(sample: OverlapSample): OverlapMatch {
+  return analyzeOverlapSamples(
+    sample.a,
+    sample.b,
+    sample.span,
+    sample.max,
+    sample.axis,
+    sample.scale,
+    sample.options
+  );
+}
+
+export function detectOverlapVariantMatches(
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  maxOverlapRatio = 1,
+  axis: StitchAxis = 'vertical'
+): OverlapMatch[] {
+  return sampleOverlapVariants(img1, img2, maxOverlapRatio, axis).map(
+    analyzeOverlapSample
+  );
 }
 
 const noMatch = (): OverlapMatch => ({
@@ -186,9 +274,9 @@ export function detectOverlapDetailed(
   maxOverlapRatio = 1,
   axis: StitchAxis = 'vertical'
 ): OverlapMatch {
-  const s = sampleOverlap(img1, img2, maxOverlapRatio, axis);
-  return s
-    ? analyzeOverlapSamples(s.a, s.b, s.span, s.max, s.axis, s.scale)
+  const samples = sampleOverlapVariants(img1, img2, maxOverlapRatio, axis);
+  return samples.length
+    ? combineOverlapMatches(samples.map(analyzeOverlapSample))
     : noMatch();
 }
 /** Keep expensive candidate searches off the interaction thread. */
@@ -201,12 +289,12 @@ export async function detectOverlapAsync(
 ): Promise<OverlapMatch> {
   if (signal?.aborted)
     throw new DOMException('操作已取消', 'AbortError');
-  const s = sampleOverlap(img1, img2, maxOverlapRatio, axis);
-  if (!s) return noMatch();
+  const samples = sampleOverlapVariants(img1, img2, maxOverlapRatio, axis);
+  if (!samples.length) return noMatch();
   if (typeof Worker === 'undefined') {
     if (signal?.aborted)
       throw new DOMException('操作已取消', 'AbortError');
-    return analyzeOverlapSamples(s.a, s.b, s.span, s.max, s.axis, s.scale);
+    return combineOverlapMatches(samples.map(analyzeOverlapSample));
   }
   const worker = new Worker(new URL('./stitchWorker.ts', import.meta.url), {
     type: 'module',
@@ -239,7 +327,10 @@ export async function detectOverlapAsync(
     worker.onerror = () => {
       finish(() => reject(new Error('接缝匹配失败')));
     };
-    worker.postMessage(s, [s.a.buffer, s.b.buffer]);
+    worker.postMessage(
+      { samples },
+      samples.flatMap((sample) => [sample.a.buffer, sample.b.buffer])
+    );
   });
 }
 
