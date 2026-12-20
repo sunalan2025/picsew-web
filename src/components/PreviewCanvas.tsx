@@ -34,7 +34,6 @@ import { drawStatusBar } from '../utils/statusBar';
 import { drawMockup, mockupOutputSize } from '../utils/mockup';
 import { canInteractWithCanvas } from '../utils/canvasInteraction';
 import {
-  getCropRect,
   getStitchedImageLocation,
   getStitchedLayout,
 } from '../utils/imageState';
@@ -342,6 +341,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         i.cropBottom,
         i.cropLeft,
         i.cropRight,
+        i.padLeft ?? 0,
+        i.padRight ?? 0,
+        i.padTop ?? 0,
+        i.padBottom ?? 0,
       ]),
       overlaps,
       gap,
@@ -539,62 +542,29 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         baseCtx.lineWidth = 2;
         baseCtx.setLineDash([6, 3]);
 
-        const firstVisibleW =
-          images[0].width - images[0].cropLeft - images[0].cropRight;
-        const baseW = Math.max(
-          50,
-          direction === 'vertical'
-            ? firstVisibleW
-            : images[0].height - images[0].cropTop - images[0].cropBottom
-        );
-        let currentY = 0;
-        let currentX = 0;
-
-        for (let i = 0; i < images.length; i++) {
-          const img = images[i];
-          const visibleW = img.width - img.cropLeft - img.cropRight;
-          const visibleH = img.height - img.cropTop - img.cropBottom;
-
+        const layout = getStitchedLayout(images, overlaps, gap, direction);
+        for (let i = 1; i < layout.placements.length; i++) {
+          const placement = layout.placements[i];
           if (direction === 'vertical') {
-            const scale = baseW / Math.max(10, visibleW);
-            const h = visibleH * scale;
-            let overlap = i > 0 ? (overlaps[i - 1] || 0) * scale : 0;
-            const adjustedStartY = currentY - overlap;
+            baseCtx.beginPath();
+            baseCtx.moveTo(0, placement.outerY);
+            baseCtx.lineTo(layout.width, placement.outerY);
+            baseCtx.stroke();
 
-            if (i > 0) {
-              // Draw horizontal seam
-              baseCtx.beginPath();
-              baseCtx.moveTo(0, adjustedStartY);
-              baseCtx.lineTo(baseStitchedCanvas.width, adjustedStartY);
-              baseCtx.stroke();
-
-              // Draw a small scissors icon/label
-              baseCtx.fillStyle = '#f43f5e';
-              baseCtx.font = 'bold 10px sans-serif';
-              baseCtx.textBaseline = 'bottom';
-              baseCtx.fillText(` ✂️ 分割线 ${i}`, 10, adjustedStartY - 3);
-            }
-            currentY = adjustedStartY + h + gap;
+            baseCtx.fillStyle = '#f43f5e';
+            baseCtx.font = 'bold 10px sans-serif';
+            baseCtx.textBaseline = 'bottom';
+            baseCtx.fillText(` ✂️ 分割线 ${i}`, 10, placement.outerY - 3);
           } else {
-            const scale = baseW / Math.max(10, visibleH);
-            const w = visibleW * scale;
-            let overlap = i > 0 ? (overlaps[i - 1] || 0) * scale : 0;
-            const adjustedStartX = currentX - overlap;
+            baseCtx.beginPath();
+            baseCtx.moveTo(placement.outerX, 0);
+            baseCtx.lineTo(placement.outerX, layout.height);
+            baseCtx.stroke();
 
-            if (i > 0) {
-              // Draw vertical seam
-              baseCtx.beginPath();
-              baseCtx.moveTo(adjustedStartX, 0);
-              baseCtx.lineTo(adjustedStartX, baseStitchedCanvas.height);
-              baseCtx.stroke();
-
-              // Draw label
-              baseCtx.fillStyle = '#f43f5e';
-              baseCtx.font = 'bold 10px sans-serif';
-              baseCtx.textBaseline = 'bottom';
-              baseCtx.fillText(` ✂️ 分割线 ${i}`, adjustedStartX + 4, 18);
-            }
-            currentX = adjustedStartX + w + gap;
+            baseCtx.fillStyle = '#f43f5e';
+            baseCtx.font = 'bold 10px sans-serif';
+            baseCtx.textBaseline = 'bottom';
+            baseCtx.fillText(` ✂️ 分割线 ${i}`, placement.outerX + 4, 18);
           }
         }
         baseCtx.restore();
@@ -861,17 +831,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       if (targetJointIdx >= 0) {
         // Seam values use the NEXT image's source pixels, even when the
-        // gesture starts on the first image. Zoom alone is insufficient
-        // when differently sized images are normalized for stitching.
-        const firstCrop = getCropRect(images[0]);
-        const nextCrop = getCropRect(images[targetJointIdx + 1]);
+        // gesture starts on the first image. Use the shared layout so padding
+        // and cross-axis alignment cannot desynchronize the drag scale.
+        const imageScale = getStitchedLayout(
+          images,
+          overlaps,
+          gap,
+          direction
+        ).placements[targetJointIdx + 1].scale;
         const vertical = direction === 'vertical';
-        const base = Math.max(
-          50,
-          vertical ? firstCrop.width : firstCrop.height
-        );
-        const imageScale =
-          base / Math.max(10, vertical ? nextCrop.width : nextCrop.height);
         const canvas = canvasRef.current!;
         const rect = canvas.getBoundingClientRect();
         const screenScale = vertical
@@ -1008,23 +976,14 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       const screenDy = e.clientY - dragStartScreen.y;
       const screenDx = e.clientX - dragStartScreen.x;
 
-      const slice = images[draggedSliceIdx];
-      const sliceVisibleW = slice.width - slice.cropLeft - slice.cropRight;
-      const sliceVisibleH = slice.height - slice.cropTop - slice.cropBottom;
-      const firstVisibleW =
-        images[0].width - images[0].cropLeft - images[0].cropRight;
-      const baseW = Math.max(
-        50,
-        direction === 'vertical'
-          ? firstVisibleW
-          : images[0].height - images[0].cropTop - images[0].cropBottom
-      );
+      const scale = getStitchedLayout(
+        images,
+        overlaps,
+        gap,
+        direction
+      ).placements[draggedSliceIdx].scale;
 
       if (draggedField === 'cropTop' || draggedField === 'cropBottom') {
-        const scale =
-          direction === 'vertical'
-            ? baseW / Math.max(10, sliceVisibleW)
-            : baseW / Math.max(10, sliceVisibleH);
         const canvasDy = screenDy / zoom / (scale * previewScale.current);
 
         if (draggedField === 'cropTop') {
@@ -1037,10 +996,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           onAdjustCrop(draggedSliceIdx, 'cropBottom', newVal);
         }
       } else {
-        const scale =
-          direction === 'vertical'
-            ? baseW / Math.max(10, sliceVisibleW)
-            : baseW / Math.max(10, sliceVisibleH);
         const canvasDx = screenDx / zoom / (scale * previewScale.current);
 
         if (draggedField === 'cropLeft') {
