@@ -57,6 +57,7 @@ import {
   combineOverlapMatches,
   type OverlapSampleOptions,
 } from './overlapSamples.ts';
+import { phaseCorrelate, resizeGrayArea } from './phaseCorrelation.ts';
 
 export { analyzeOverlapSamples, combineOverlapMatches } from './overlapSamples.ts';
 /** Compatibility API used by the pre-existing UI and unit tests. */
@@ -251,6 +252,191 @@ function analyzeOverlapSample(sample: OverlapSample): OverlapMatch {
   );
 }
 
+const PHASE_SIZE = 256;
+let phaseCanvasA: HTMLCanvasElement | null = null;
+let phaseCanvasB: HTMLCanvasElement | null = null;
+
+function imageDimensions(source: CanvasImageSource) {
+  const image = source as HTMLImageElement;
+  const canvas = source as HTMLCanvasElement;
+  return {
+    width: image.naturalWidth || canvas.width || 0,
+    height: image.naturalHeight || canvas.height || 0,
+  };
+}
+
+function phaseGrayWindow(
+  source: CanvasImageSource,
+  canvas: HTMLCanvasElement,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): Float32Array | null {
+  if (width < 8 || height < 8) return null;
+  canvas.width = Math.round(width);
+  canvas.height = Math.round(height);
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.imageSmoothingEnabled = false;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(source, x, y, width, height, 0, 0, canvas.width, canvas.height);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  return resizeGrayArea(
+    pixels,
+    canvas.width,
+    canvas.height,
+    PHASE_SIZE,
+    PHASE_SIZE
+  );
+}
+
+/**
+ * Recover a globally consistent translation when local row matching is
+ * ambiguous. This is deliberately a fallback: ordinary seams keep the cheaper
+ * three-view matcher, while repeated chat/document layouts get a second,
+ * independent opinion based on the complete 2D structure.
+ */
+export function detectOverlapByPhase(
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  maxOverlapRatio = 1,
+  axis: StitchAxis = 'vertical'
+): OverlapMatch {
+  const first = imageDimensions(img1);
+  const second = imageDimensions(img2);
+  const vertical = axis === 'vertical';
+  const alongA = vertical ? first.height : first.width;
+  const alongB = vertical ? second.height : second.width;
+  const acrossA = vertical ? first.width : first.height;
+  const acrossB = vertical ? second.width : second.height;
+  if (
+    alongA < PHASE_SIZE ||
+    alongB < PHASE_SIZE ||
+    acrossA < 8 ||
+    acrossB < 8 ||
+    !Number.isFinite(maxOverlapRatio) ||
+    maxOverlapRatio <= 0
+  )
+    return noMatch();
+  const maxOverlap = Math.min(
+    3600,
+    Math.floor(((alongA * acrossB) / acrossA) * 0.97),
+    Math.floor(alongB * 0.97),
+    Math.floor(Math.min((alongA * acrossB) / acrossA, alongB) * maxOverlapRatio)
+  );
+  if (maxOverlap < 40) return noMatch();
+  if (!phaseCanvasA) phaseCanvasA = document.createElement('canvas');
+  if (!phaseCanvasB) phaseCanvasB = document.createElement('canvas');
+  const commonAcross = Math.min(acrossA, acrossB);
+  const shortest = Math.min(alongA, alongB);
+  const windows =
+    shortest >= 2200
+      ? [1600, 1800, 2000]
+      : [...new Set([0.55, 0.7, 0.85].map((ratio) => Math.floor(shortest * ratio)))]
+          .filter((size) => size >= PHASE_SIZE && size <= shortest)
+          .sort((a, b) => a - b);
+  if (windows.length < 2) return noMatch();
+
+  const estimates: { overlap: number; response: number }[] = [];
+  for (const window of windows) {
+    const size = Math.min(window, alongA, alongB);
+    let a: Float32Array | null = null;
+    let b: Float32Array | null = null;
+    if (vertical) {
+      a = phaseGrayWindow(
+        img1,
+        phaseCanvasA,
+        (acrossA - commonAcross) / 2,
+        alongA - size,
+        commonAcross,
+        size
+      );
+      b = phaseGrayWindow(
+        img2,
+        phaseCanvasB,
+        (acrossB - commonAcross) / 2,
+        0,
+        commonAcross,
+        size
+      );
+    } else {
+      a = phaseGrayWindow(
+        img1,
+        phaseCanvasA,
+        alongA - size,
+        (acrossA - commonAcross) / 2,
+        size,
+        commonAcross
+      );
+      b = phaseGrayWindow(
+        img2,
+        phaseCanvasB,
+        0,
+        (acrossB - commonAcross) / 2,
+        size,
+        commonAcross
+      );
+    }
+    if (!a || !b) continue;
+    const phase = phaseCorrelate(a, b, PHASE_SIZE, PHASE_SIZE);
+    const shift = vertical ? phase.shiftY : phase.shiftX;
+    const overlap = size + (shift * size) / PHASE_SIZE;
+    if (
+      Number.isFinite(overlap) &&
+      overlap >= 40 &&
+      overlap <= maxOverlap &&
+      phase.response >= 2
+    )
+      estimates.push({ overlap, response: phase.response });
+  }
+  if (estimates.length < 2) return noMatch();
+
+  const clusters: { overlap: number; response: number; count: number }[] = [];
+  for (const estimate of [...estimates].sort((a, b) => a.overlap - b.overlap)) {
+    const cluster = clusters.find(
+      (item) =>
+        Math.abs(item.overlap - estimate.overlap) <=
+        Math.max(6, item.overlap * 0.012)
+    );
+    if (cluster) {
+      cluster.overlap =
+        (cluster.overlap * cluster.count + estimate.overlap) /
+        (cluster.count + 1);
+      cluster.response =
+        (cluster.response * cluster.count + estimate.response) /
+        (cluster.count + 1);
+      cluster.count++;
+    } else {
+      clusters.push({ ...estimate, count: 1 });
+    }
+  }
+  clusters.sort(
+    (a, b) => b.count - a.count || b.response - a.response
+  );
+  const best = clusters[0];
+  if (!best || best.count < 2) return noMatch();
+  return {
+    overlap: Math.round(best.overlap),
+    confidence:
+      best.count >= 3 && best.response >= 5 ? 'high' : 'medium',
+    error: Math.round(255 / (1 + best.response)),
+    uncertain: false,
+  };
+}
+
+function withPhaseFallback(
+  match: OverlapMatch,
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  maxOverlapRatio: number,
+  axis: StitchAxis
+): OverlapMatch {
+  if (!match.uncertain && match.overlap > 0) return match;
+  const phase = detectOverlapByPhase(img1, img2, maxOverlapRatio, axis);
+  return phase.uncertain ? match : phase;
+}
+
 export function detectOverlapVariantMatches(
   img1: CanvasImageSource,
   img2: CanvasImageSource,
@@ -275,9 +461,10 @@ export function detectOverlapDetailed(
   axis: StitchAxis = 'vertical'
 ): OverlapMatch {
   const samples = sampleOverlapVariants(img1, img2, maxOverlapRatio, axis);
-  return samples.length
+  const match = samples.length
     ? combineOverlapMatches(samples.map(analyzeOverlapSample))
     : noMatch();
+  return withPhaseFallback(match, img1, img2, maxOverlapRatio, axis);
 }
 /** Keep expensive candidate searches off the interaction thread. */
 export async function detectOverlapAsync(
@@ -294,7 +481,8 @@ export async function detectOverlapAsync(
   if (typeof Worker === 'undefined') {
     if (signal?.aborted)
       throw new DOMException('操作已取消', 'AbortError');
-    return combineOverlapMatches(samples.map(analyzeOverlapSample));
+    const match = combineOverlapMatches(samples.map(analyzeOverlapSample));
+    return withPhaseFallback(match, img1, img2, maxOverlapRatio, axis);
   }
   const worker = new Worker(new URL('./stitchWorker.ts', import.meta.url), {
     type: 'module',
@@ -322,7 +510,11 @@ export async function detectOverlapAsync(
         onAbort();
         return;
       }
-      finish(() => resolve(event.data));
+      finish(() =>
+        resolve(
+          withPhaseFallback(event.data, img1, img2, maxOverlapRatio, axis)
+        )
+      );
     };
     worker.onerror = () => {
       finish(() => reject(new Error('接缝匹配失败')));

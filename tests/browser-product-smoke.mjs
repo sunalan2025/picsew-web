@@ -87,7 +87,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   const checks = await page.evaluate(async () => {
-    const { detectOverlapDetailed, detectOverlapAsync, detectOverlapVariantMatches } =
+    const { detectOverlapDetailed, detectOverlapAsync, detectOverlapVariantMatches, detectOverlapByPhase } =
       await import('/src/utils/stitching.ts');
     const { emptyProject } = await import('/src/utils/project.ts');
     const { renderProject, previewScaleFor, maximumExportWidthForProject } =
@@ -117,6 +117,62 @@ try {
     const match = detectOverlapDetailed(a, b),
       worker = await detectOverlapAsync(a, b);
     const variantCount = detectOverlapVariantMatches(a, b).length;
+    const phaseWidth = 420,
+      phaseHeight = 2400,
+      phaseOffset = 1300,
+      phaseExpected = phaseHeight - phaseOffset;
+    const phaseFull = document.createElement('canvas');
+    phaseFull.width = phaseWidth;
+    phaseFull.height = phaseHeight + phaseOffset;
+    const phaseContext = phaseFull.getContext('2d');
+    phaseContext.fillStyle = '#f8fafc';
+    phaseContext.fillRect(0, 0, phaseFull.width, phaseFull.height);
+    let phaseSeed = 0x9e3779b9;
+    const phaseRandom = () => {
+      phaseSeed = (Math.imul(phaseSeed, 1664525) + 1013904223) >>> 0;
+      return phaseSeed / 4294967296;
+    };
+    for (let i = 0; i < 420; i++) {
+      const x = 20 + phaseRandom() * 360,
+        y = phaseRandom() * phaseFull.height,
+        width = 12 + phaseRandom() * 120,
+        height = 4 + phaseRandom() * 26;
+      phaseContext.fillStyle = `hsl(${Math.floor(phaseRandom() * 360)} 45% ${82 + phaseRandom() * 12}%)`;
+      phaseContext.fillRect(x, y, width, height);
+      if (i % 3 === 0) {
+        phaseContext.fillStyle = '#334155';
+        phaseContext.fillRect(
+          x,
+          y + height + 3,
+          width * (0.4 + phaseRandom() * 0.6),
+          2
+        );
+      }
+    }
+    const phaseCrop = (y) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = phaseWidth;
+      canvas.height = phaseHeight;
+      canvas
+        .getContext('2d')
+        .drawImage(
+          phaseFull,
+          0,
+          y,
+          phaseWidth,
+          phaseHeight,
+          0,
+          0,
+          phaseWidth,
+          phaseHeight
+        );
+      return canvas;
+    };
+    const phaseA = phaseCrop(0),
+      phaseB = phaseCrop(phaseOffset);
+    const phaseMatch = detectOverlapByPhase(phaseA, phaseB, 1, 'vertical'),
+      phaseDetailed = detectOverlapDetailed(phaseA, phaseB, 1, 'vertical'),
+      phaseWorker = await detectOverlapAsync(phaseA, phaseB, 1, 'vertical');
     const budgetProject = emptyProject();
     budgetProject.images = [{
       id: 'budget', name: 'budget', src: '', width: 1080, height: 33996,
@@ -180,6 +236,10 @@ try {
       match,
       worker,
       variantCount,
+      phaseExpected,
+      phaseMatch,
+      phaseDetailed,
+      phaseWorker,
       maxExportWidth,
       tileParity: expected.every((v, i) => actual[i] === v),
       renderAborted,
@@ -199,6 +259,16 @@ try {
     'worker and synchronous matcher agree'
   );
   assert.equal(checks.variantCount, 3, 'matcher must compare three independent sampling views');
+  assert.equal(checks.phaseMatch.uncertain, false, 'global phase fallback must accept a unique 2D layout');
+  assert.ok(
+    Math.abs(checks.phaseMatch.overlap - checks.phaseExpected) <= 3,
+    `phase fallback must recover the known overlap: ${JSON.stringify(checks.phaseMatch)}`
+  );
+  assert.deepEqual(
+    checks.phaseWorker,
+    checks.phaseDetailed,
+    'worker and synchronous phase fallback agree'
+  );
   assert.equal(checks.maxExportWidth, 953, 'size recovery must keep the largest safe export width');
   assert.ok(
     checks.tileParity,
