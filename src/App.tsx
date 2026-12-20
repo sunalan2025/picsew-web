@@ -27,7 +27,7 @@ import { ControlPanel } from './components/ControlPanel';
 import { ImageCropEditor } from './components/ImageCropEditor';
 import { PreviewCanvas } from './components/PreviewCanvas';
 import {
-  detectCrossAxisShift,
+  detectCrossAxisShiftAsync,
   detectOverlapAsync,
   loadImage,
   visibleImageSource,
@@ -56,7 +56,9 @@ import { getStitchedLayout } from './utils/imageState';
 import { commonEdgeBands } from './utils/fixedBars';
 import {
   alignCrossAxis,
+  applyManualCrop,
   clearPadding,
+  restoreAlignmentCrops,
   type CrossAxisShiftEstimate,
 } from './utils/crossAxisAlignment';
 import { downloadBlob } from './utils/download';
@@ -68,6 +70,17 @@ function toolGroup(tab: string) {
   if (tab === 'statusbar' || tab === 'mockup' || tab === 'watermark')
     return 'mockup';
   return tab;
+}
+
+function crossCropOffset(
+  image: StitchedImage,
+  direction: 'vertical' | 'horizontal'
+) {
+  return direction === 'vertical' ? image.cropLeft : image.cropTop;
+}
+
+function sourceSize(image: StitchedImage) {
+  return { width: image.width, height: image.height };
 }
 
 interface ExportProgress {
@@ -741,11 +754,16 @@ function App() {
             review = match.confidence !== 'high';
           }
           if (overlap > 0)
-            shift = detectCrossAxisShift(
+            shift = await detectCrossAxisShiftAsync(
               firstVisible,
               secondVisible,
               overlap,
-              direction
+              direction,
+              crossCropOffset(newImgs[i], direction),
+              crossCropOffset(newImgs[i + 1], direction),
+              sourceSize(newImgs[i]),
+              sourceSize(newImgs[i + 1]),
+              controller.signal
             );
         } catch (error) {
           if (controller.signal.aborted) throw error;
@@ -852,11 +870,16 @@ function App() {
         if (imageChangeSequenceRef.current !== sequence) return;
         const shift =
           match.overlap > 0
-            ? detectCrossAxisShift(
+            ? await detectCrossAxisShiftAsync(
                 firstVisible,
                 secondVisible,
                 match.overlap,
-                direction
+                direction,
+                crossCropOffset(sourceImages[i], direction),
+                crossCropOffset(sourceImages[i + 1], direction),
+                sourceSize(sourceImages[i]),
+                sourceSize(sourceImages[i + 1]),
+                controller.signal
               )
             : { shift: 0, confidence: 'low' as const, response: 0 };
         newOverlaps.push(match.overlap);
@@ -908,28 +931,29 @@ function App() {
   ) => {
     if (nextDirection === direction) return;
     const sequence = ++imageChangeSequenceRef.current;
+    const sourceImages = images.map(restoreAlignmentCrops);
     setDirection(nextDirection);
     // Old seam values belong to a different axis; never reuse them.
     commitState(
-      images,
-      Array(Math.max(0, images.length - 1)).fill(0),
+      sourceImages,
+      Array(Math.max(0, sourceImages.length - 1)).fill(0),
       annotations
     );
     setUncertainSeams([]);
-    if (images.length < 2) return;
-    const controller = beginStitch(images.length - 1);
+    if (sourceImages.length < 2) return;
+    const controller = beginStitch(sourceImages.length - 1);
     try {
       const detected: number[] = [];
       const shifts: CrossAxisShiftEstimate[] = [];
       const warnings: number[] = [];
       let previous: HTMLImageElement | null = null;
-      for (let i = 0; i < images.length - 1; i++) {
-        reportStitch(controller, i, images.length - 1);
+      for (let i = 0; i < sourceImages.length - 1; i++) {
+        reportStitch(controller, i, sourceImages.length - 1);
         const first: HTMLImageElement =
-          previous ?? (await loadImage(images[i].src, controller.signal));
-        const second = await loadImage(images[i + 1].src, controller.signal);
-        const firstVisible = visibleImageSource(first, images[i]);
-        const secondVisible = visibleImageSource(second, images[i + 1]);
+          previous ?? (await loadImage(sourceImages[i].src, controller.signal));
+        const second = await loadImage(sourceImages[i + 1].src, controller.signal);
+        const firstVisible = visibleImageSource(first, sourceImages[i]);
+        const secondVisible = visibleImageSource(second, sourceImages[i + 1]);
         const match = await detectOverlapAsync(
           firstVisible,
           secondVisible,
@@ -940,11 +964,16 @@ function App() {
         if (imageChangeSequenceRef.current !== sequence) return;
         const shift =
           match.overlap > 0
-            ? detectCrossAxisShift(
+            ? await detectCrossAxisShiftAsync(
                 firstVisible,
                 secondVisible,
                 match.overlap,
-                nextDirection
+                nextDirection,
+                crossCropOffset(sourceImages[i], nextDirection),
+                crossCropOffset(sourceImages[i + 1], nextDirection),
+                sourceSize(sourceImages[i]),
+                sourceSize(sourceImages[i + 1]),
+                controller.signal
               )
             : { shift: 0, confidence: 'low' as const, response: 0 };
         detected.push(match.overlap);
@@ -952,16 +981,16 @@ function App() {
         if (match.confidence !== 'high' || shift.confidence === 'low')
           warnings.push(i);
         previous = second;
-        reportStitch(controller, i + 1, images.length - 1);
+        reportStitch(controller, i + 1, sourceImages.length - 1);
       }
       if (imageChangeSequenceRef.current !== sequence) return;
       crossShiftPairsRef.current.clear();
       for (let i = 0; i < shifts.length; i++)
         crossShiftPairsRef.current.set(
-          `${images[i].id}:${images[i + 1].id}`,
+          `${sourceImages[i].id}:${sourceImages[i + 1].id}`,
           shifts[i]
         );
-      const alignedImages = alignCrossAxis(images, shifts, nextDirection).images;
+      const alignedImages = alignCrossAxis(sourceImages, shifts, nextDirection).images;
       replaceState(
         alignedImages,
         clampOverlapsToVisibleImages(alignedImages, detected, nextDirection),
@@ -1099,11 +1128,16 @@ function App() {
       if (sequence !== imageChangeSequenceRef.current) return;
       const shift =
         match.overlap > 0
-          ? detectCrossAxisShift(
+          ? await detectCrossAxisShiftAsync(
               firstVisible,
               secondVisible,
               match.overlap,
-              direction
+              direction,
+              crossCropOffset(images[index], direction),
+              crossCropOffset(images[index + 1], direction),
+              sourceSize(images[index]),
+              sourceSize(images[index + 1]),
+              controller.signal
             )
           : { shift: 0, confidence: 'low' as const, response: 0 };
       crossShiftPairsRef.current.set(
@@ -1294,7 +1328,7 @@ function App() {
     const baseline = pendingCropRef.current?.images ?? images;
     const next = baseline.map((img, idx) =>
       idx === sliceIndex
-        ? { ...img, [field]: clampCropValue(img, field, val) }
+        ? applyManualCrop(img, field, clampCropValue(img, field, val))
         : img
     );
     const safeOverlaps = clampOverlapsToVisibleImages(
@@ -1321,13 +1355,13 @@ function App() {
     imageChangeSequenceRef.current++;
     const next = images.map((img, i) =>
       i === index
-        ? clearPadding({
-            ...img,
+        ? {
+            ...restoreAlignmentCrops(img),
             cropTop: 0,
             cropBottom: 0,
             cropLeft: 0,
             cropRight: 0,
-          })
+          }
         : img
     );
     commitState(

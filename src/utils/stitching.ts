@@ -57,7 +57,11 @@ import {
   combineOverlapMatches,
   type OverlapSampleOptions,
 } from './overlapSamples.ts';
-import { phaseCorrelate, resizeGrayArea } from './phaseCorrelation.ts';
+import {
+  phaseCorrelate,
+  resizeGrayArea,
+  type PhaseCorrelationResult,
+} from './phaseCorrelation.ts';
 import {
   unknownShift,
   type CrossAxisShiftEstimate,
@@ -338,8 +342,19 @@ export function detectOverlapByPhase(
   if (maxOverlap < 40) return noMatch();
   if (!phaseCanvasA) phaseCanvasA = document.createElement('canvas');
   if (!phaseCanvasB) phaseCanvasB = document.createElement('canvas');
-  const commonAcross = Math.min(acrossA, acrossB);
-  const shortest = Math.min(alongA, alongB);
+  const sampleAcrossA = acrossA;
+  const sampleAcrossB = acrossB;
+  const acrossScale = acrossA / acrossB;
+  const alongScale = alongA / alongB;
+  // Different crop extents are common even when every screenshot has the same
+  // pixel scale. Only treat the dimension ratio as resolution scaling when both
+  // axes agree; otherwise a slightly wider screenshot shifts the phase peak.
+  const resolutionScaling =
+    (acrossScale > 1.05 && alongScale > 1.05) ||
+    (acrossScale < 0.95 && alongScale < 0.95);
+  const sourceScale = resolutionScaling ? acrossScale : 1;
+  const normalizedAlongA = Math.floor(alongA * sourceScale);
+  const shortest = Math.min(normalizedAlongA, alongB);
   const windows =
     shortest >= 2200
       ? [1600, 1800, 2000]
@@ -350,48 +365,50 @@ export function detectOverlapByPhase(
 
   const estimates: { overlap: number; response: number }[] = [];
   for (const window of windows) {
-    const size = Math.min(window, alongA, alongB);
+    const sizeB = Math.min(window, alongB, normalizedAlongA);
+    const sizeA = Math.floor(sizeB * sourceScale);
+    if (sizeA < PHASE_SIZE || sizeB < PHASE_SIZE) continue;
     let a: Float32Array | null = null;
     let b: Float32Array | null = null;
     if (vertical) {
       a = phaseGrayWindow(
         img1,
         phaseCanvasA,
-        (acrossA - commonAcross) / 2,
-        alongA - size,
-        commonAcross,
-        size
+        0,
+        alongA - sizeA,
+        sampleAcrossA,
+        sizeA
       );
       b = phaseGrayWindow(
         img2,
         phaseCanvasB,
-        (acrossB - commonAcross) / 2,
         0,
-        commonAcross,
-        size
+        0,
+        sampleAcrossB,
+        sizeB
       );
     } else {
       a = phaseGrayWindow(
         img1,
         phaseCanvasA,
-        alongA - size,
-        (acrossA - commonAcross) / 2,
-        size,
-        commonAcross
+        alongA - sizeA,
+        0,
+        sizeA,
+        sampleAcrossA
       );
       b = phaseGrayWindow(
         img2,
         phaseCanvasB,
         0,
-        (acrossB - commonAcross) / 2,
-        size,
-        commonAcross
+        0,
+        sizeB,
+        sampleAcrossB
       );
     }
     if (!a || !b) continue;
     const phase = phaseCorrelate(a, b, PHASE_SIZE, PHASE_SIZE);
     const shift = vertical ? phase.shiftY : phase.shiftX;
-    const overlap = size + (shift * size) / PHASE_SIZE;
+    const overlap = sizeB + (shift * sizeB) / PHASE_SIZE;
     if (
       Number.isFinite(overlap) &&
       overlap >= 40 &&
@@ -435,115 +452,134 @@ export function detectOverlapByPhase(
   };
 }
 
-/**
- * Estimate the cross-axis content translation inside an already known overlap.
- * The same source-space window origin is used for both images, so the result is
- * an absolute source-pixel translation rather than a centre-relative offset.
- */
-export function detectCrossAxisShift(
+interface CrossAxisRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface CrossAxisGeometry {
+  vertical: boolean;
+  acrossB: number;
+  acrossScale: number;
+  sampleAcrossB: number;
+  windows: { a: CrossAxisRect; b: CrossAxisRect }[];
+}
+
+function crossAxisGeometry(
   img1: CanvasImageSource,
   img2: CanvasImageSource,
   overlap: number,
-  axis: StitchAxis = 'vertical'
-): CrossAxisShiftEstimate {
+  axis: StitchAxis,
+  sourceSizeA?: { width: number; height: number },
+  sourceSizeB?: { width: number; height: number }
+): CrossAxisGeometry | null {
   const first = imageDimensions(img1);
   const second = imageDimensions(img2);
+  const sourceFirst = sourceSizeA ?? first;
+  const sourceSecond = sourceSizeB ?? second;
   const vertical = axis === 'vertical';
   const alongA = vertical ? first.height : first.width;
   const alongB = vertical ? second.height : second.width;
   const acrossA = vertical ? first.width : first.height;
   const acrossB = vertical ? second.width : second.height;
-  const actualOverlap = Math.floor(
-    Math.min(overlap, alongA, alongB)
-  );
+  const sourceAcrossScale =
+    (vertical ? sourceFirst.width : sourceFirst.height) /
+    (vertical ? sourceSecond.width : sourceSecond.height);
+  const sourceAlongScale =
+    (vertical ? sourceFirst.height : sourceFirst.width) /
+    (vertical ? sourceSecond.height : sourceSecond.width);
+  const actualOverlap = Math.floor(Math.min(overlap, alongB));
   if (
     !Number.isFinite(actualOverlap) ||
+    !Number.isFinite(sourceAlongScale) ||
+    !Number.isFinite(sourceAcrossScale) ||
+    sourceAlongScale <= 0 ||
+    sourceAcrossScale <= 0 ||
     actualOverlap < 128 ||
     acrossA < 256 ||
     acrossB < 256
   )
-    return unknownShift;
+    return null;
 
-  const common = Math.min(acrossA, acrossB);
-  const margin = Math.floor(common * 0.04);
-  const sampleAcross = common - margin * 2;
-  if (sampleAcross < 192) return unknownShift;
-  const band = Math.min(actualOverlap, 1600);
+  // Preserve native-pixel windows for ordinary screenshots: their dimensions
+  // often differ because of cropping, not because the camera resolution changed.
+  const resolutionScaling =
+    (sourceAcrossScale > 1.05 && sourceAlongScale > 1.05) ||
+    (sourceAcrossScale < 0.95 && sourceAlongScale < 0.95);
+  const alongScale = resolutionScaling ? sourceAlongScale : 1;
+  const acrossScale = resolutionScaling ? sourceAcrossScale : 1;
+  const overlapA = Math.floor(actualOverlap * alongScale);
+  const commonAcross = Math.min(acrossA, acrossB);
+  const marginB = Math.floor((resolutionScaling ? acrossB : commonAcross) * 0.04);
+  const marginA = resolutionScaling ? Math.floor(marginB * acrossScale) : marginB;
+  const sampleAcrossB = resolutionScaling
+    ? acrossB - marginB * 2
+    : Math.min(acrossA, acrossB) - marginB * 2;
+  const sampleAcrossA = resolutionScaling
+    ? Math.floor(sampleAcrossB * acrossScale)
+    : sampleAcrossB;
+  if (
+    sampleAcrossA < 192 ||
+    sampleAcrossB < 192 ||
+    overlapA < 128 ||
+    overlapA > alongA ||
+    marginA + sampleAcrossA > acrossA ||
+    marginB + sampleAcrossB > acrossB
+  )
+    return null;
+  const bandB = Math.min(actualOverlap, 1600);
+  const bandA = Math.floor(bandB * alongScale);
   const starts =
-    actualOverlap > band
-      ? [...new Set([0, Math.floor((actualOverlap - band) / 2), actualOverlap - band])]
+    actualOverlap > bandB
+      ? [...new Set([0, Math.floor((actualOverlap - bandB) / 2), actualOverlap - bandB])]
       : [0];
-  if (!crossCanvasA) crossCanvasA = document.createElement('canvas');
-  if (!crossCanvasB) crossCanvasB = document.createElement('canvas');
+  const windows = starts.map((start) => {
+    const startA = Math.floor(start * alongScale);
+    return vertical
+      ? {
+          a: {
+            x: marginA,
+            y: alongA - overlapA + startA,
+            width: sampleAcrossA,
+            height: bandA,
+          },
+          b: {
+            x: marginB,
+            y: start,
+            width: sampleAcrossB,
+            height: bandB,
+          },
+        }
+      : {
+          a: {
+            x: alongA - overlapA + startA,
+            y: marginA,
+            width: bandA,
+            height: sampleAcrossA,
+          },
+          b: {
+            x: start,
+            y: marginB,
+            width: bandB,
+            height: sampleAcrossB,
+          },
+        };
+  });
+  return { vertical, acrossB, acrossScale, sampleAcrossB, windows };
+}
 
-  const estimates: { shift: number; response: number }[] = [];
-  for (const start of starts) {
-    let a: Float32Array | null = null;
-    let b: Float32Array | null = null;
-    if (vertical) {
-      a = phaseGrayWindow(
-        img1,
-        crossCanvasA,
-        margin,
-        alongA - actualOverlap + start,
-        sampleAcross,
-        band,
-        CROSS_PHASE_WIDTH,
-        CROSS_PHASE_HEIGHT
-      );
-      b = phaseGrayWindow(
-        img2,
-        crossCanvasB,
-        margin,
-        start,
-        sampleAcross,
-        band,
-        CROSS_PHASE_WIDTH,
-        CROSS_PHASE_HEIGHT
-      );
-    } else {
-      a = phaseGrayWindow(
-        img1,
-        crossCanvasA,
-        alongA - actualOverlap + start,
-        margin,
-        band,
-        sampleAcross,
-        CROSS_PHASE_WIDTH,
-        CROSS_PHASE_HEIGHT
-      );
-      b = phaseGrayWindow(
-        img2,
-        crossCanvasB,
-        start,
-        margin,
-        band,
-        sampleAcross,
-        CROSS_PHASE_WIDTH,
-        CROSS_PHASE_HEIGHT
-      );
-    }
-    if (!a || !b) continue;
-    const phase = phaseCorrelate(
-      a,
-      b,
-      CROSS_PHASE_WIDTH,
-      CROSS_PHASE_HEIGHT
-    );
-    const shift = vertical
-      ? (phase.shiftX * sampleAcross) / CROSS_PHASE_WIDTH
-      : (phase.shiftY * sampleAcross) / CROSS_PHASE_HEIGHT;
-    if (
-      Number.isFinite(shift) &&
-      Math.abs(shift) <= common * 0.25 &&
-      phase.response >= 8
-    )
-      estimates.push({ shift, response: phase.response });
-  }
+function summarizeCrossAxis(
+  estimates: { shift: number; response: number }[],
+  geometry: CrossAxisGeometry,
+  sourceOffsetA: number,
+  sourceOffsetB: number
+): CrossAxisShiftEstimate {
   if (!estimates.length) return unknownShift;
 
   const clusters: { shift: number; response: number; count: number }[] = [];
-  const tolerance = Math.max(2, common * 0.002);
+  const tolerance = Math.max(2, geometry.acrossB * 0.002);
   for (const estimate of [...estimates].sort((a, b) => a.shift - b.shift)) {
     const cluster = clusters.find(
       (item) => Math.abs(item.shift - estimate.shift) <= tolerance
@@ -559,12 +595,241 @@ export function detectCrossAxisShift(
   }
   clusters.sort((a, b) => b.count - a.count || b.response - a.response);
   const best = clusters[0];
-  if (!best || (starts.length > 1 && best.count < 2)) return unknownShift;
+  if (!best || (geometry.windows.length > 1 && best.count < 2))
+    return unknownShift;
   return {
-    shift: best.shift,
+    shift:
+      best.shift +
+      sourceOffsetB -
+      sourceOffsetA / geometry.acrossScale,
     confidence: best.response >= 30 ? 'high' : 'medium',
     response: best.response,
   };
+}
+
+/**
+ * Estimate the cross-axis content translation inside an already known overlap.
+ * The same source-space window origin is used for both images, so the result is
+ * an absolute source-pixel translation rather than a centre-relative offset.
+ */
+export function detectCrossAxisShift(
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  overlap: number,
+  axis: StitchAxis = 'vertical',
+  sourceOffsetA = 0,
+  sourceOffsetB = 0,
+  sourceSizeA?: { width: number; height: number },
+  sourceSizeB?: { width: number; height: number }
+): CrossAxisShiftEstimate {
+  const geometry = crossAxisGeometry(
+    img1,
+    img2,
+    overlap,
+    axis,
+    sourceSizeA,
+    sourceSizeB
+  );
+  if (!geometry) return unknownShift;
+  if (!crossCanvasA) crossCanvasA = document.createElement('canvas');
+  if (!crossCanvasB) crossCanvasB = document.createElement('canvas');
+
+  const estimates: { shift: number; response: number }[] = [];
+  for (const window of geometry.windows) {
+    const a = phaseGrayWindow(
+      img1,
+      crossCanvasA,
+      window.a.x,
+      window.a.y,
+      window.a.width,
+      window.a.height,
+      CROSS_PHASE_WIDTH,
+      CROSS_PHASE_HEIGHT
+    );
+    const b = phaseGrayWindow(
+      img2,
+      crossCanvasB,
+      window.b.x,
+      window.b.y,
+      window.b.width,
+      window.b.height,
+      CROSS_PHASE_WIDTH,
+      CROSS_PHASE_HEIGHT
+    );
+    if (!a || !b) continue;
+    const phase = phaseCorrelate(
+      a,
+      b,
+      CROSS_PHASE_WIDTH,
+      CROSS_PHASE_HEIGHT
+    );
+    const shift = geometry.vertical
+      ? (phase.shiftX * geometry.sampleAcrossB) / CROSS_PHASE_WIDTH
+      : (phase.shiftY * geometry.sampleAcrossB) / CROSS_PHASE_HEIGHT;
+    if (
+      Number.isFinite(shift) &&
+      Math.abs(shift) <= geometry.acrossB * 0.25 &&
+      phase.response >= 8
+    )
+      estimates.push({ shift, response: phase.response });
+  }
+  return summarizeCrossAxis(estimates, geometry, sourceOffsetA, sourceOffsetB);
+}
+
+function crossAxisPhaseInWorker(
+  worker: Worker,
+  first: ImageBitmap,
+  second: ImageBitmap,
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+): Promise<PhaseCorrelationResult> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+    const finish = (callback: () => void) => {
+      cleanup();
+      callback();
+    };
+    const onAbort = () =>
+      finish(() => reject(new DOMException('操作已取消', 'AbortError')));
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('横向对齐超时，请手动精调')));
+    }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    worker.onmessage = (
+      event: MessageEvent<{ result: PhaseCorrelationResult } | { error: true }>
+    ) => {
+      const data = event.data;
+      if ('result' in data) {
+        finish(() => resolve(data.result));
+        return;
+      }
+      finish(() => reject(new Error('横向对齐失败')));
+    };
+    worker.onerror = () => {
+      finish(() => reject(new Error('横向对齐失败')));
+    };
+    if (signal?.aborted) {
+      first.close();
+      second.close();
+      onAbort();
+      return;
+    }
+    try {
+      worker.postMessage(
+        {
+          first,
+          second,
+          width: CROSS_PHASE_WIDTH,
+          height: CROSS_PHASE_HEIGHT,
+        },
+        [first, second]
+      );
+    } catch {
+      first.close();
+      second.close();
+      finish(() => reject(new Error('横向对齐失败')));
+    }
+  });
+}
+
+/** Keep native-pixel crop readback and phase estimation off the UI thread. */
+export async function detectCrossAxisShiftAsync(
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  overlap: number,
+  axis: StitchAxis = 'vertical',
+  sourceOffsetA = 0,
+  sourceOffsetB = 0,
+  sourceSizeA?: { width: number; height: number },
+  sourceSizeB?: { width: number; height: number },
+  signal?: AbortSignal
+): Promise<CrossAxisShiftEstimate> {
+  if (signal?.aborted)
+    throw new DOMException('操作已取消', 'AbortError');
+  const geometry = crossAxisGeometry(
+    img1,
+    img2,
+    overlap,
+    axis,
+    sourceSizeA,
+    sourceSizeB
+  );
+  if (!geometry) return unknownShift;
+  if (typeof Worker === 'undefined' || typeof createImageBitmap === 'undefined')
+    return unknownShift;
+
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./crossAxisWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+  } catch {
+    return unknownShift;
+  }
+  const deadline = Date.now() + 20000;
+  try {
+    const estimates: { shift: number; response: number }[] = [];
+    for (const window of geometry.windows) {
+      if (signal?.aborted)
+        throw new DOMException('操作已取消', 'AbortError');
+      const first = await createImageBitmap(
+        img1,
+        window.a.x,
+        window.a.y,
+        window.a.width,
+        window.a.height
+      );
+      if (signal?.aborted) {
+        first.close();
+        throw new DOMException('操作已取消', 'AbortError');
+      }
+      let second: ImageBitmap;
+      try {
+        second = await createImageBitmap(
+          img2,
+          window.b.x,
+          window.b.y,
+          window.b.width,
+          window.b.height
+        );
+      } catch (error) {
+        first.close();
+        throw error;
+      }
+      if (signal?.aborted) {
+        first.close();
+        second.close();
+        throw new DOMException('操作已取消', 'AbortError');
+      }
+      const phase = await crossAxisPhaseInWorker(
+        worker,
+        first,
+        second,
+        signal,
+        Math.max(1, deadline - Date.now())
+      );
+      const shift = geometry.vertical
+        ? (phase.shiftX * geometry.sampleAcrossB) / CROSS_PHASE_WIDTH
+        : (phase.shiftY * geometry.sampleAcrossB) / CROSS_PHASE_HEIGHT;
+      if (
+        Number.isFinite(shift) &&
+        Math.abs(shift) <= geometry.acrossB * 0.25 &&
+        phase.response >= 8
+      )
+        estimates.push({ shift, response: phase.response });
+    }
+    return summarizeCrossAxis(estimates, geometry, sourceOffsetA, sourceOffsetB);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return unknownShift;
+  } finally {
+    worker.terminate();
+  }
 }
 
 function withPhaseFallback(

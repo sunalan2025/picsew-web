@@ -26,7 +26,7 @@ try {
   await page.goto('http://127.0.0.1:4177/');
 
   const detection = await page.evaluate(async () => {
-    const { detectCrossAxisShift } = await import('/src/utils/stitching.ts');
+    const { detectCrossAxisShift, detectCrossAxisShiftAsync, detectOverlapByPhase } = await import('/src/utils/stitching.ts');
     const noise = (width, height, initialSeed) => {
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -53,13 +53,53 @@ try {
       canvas.getContext('2d').drawImage(source, x, y, width, height, 0, 0, width, height);
       return canvas;
     };
-    const verticalA = crop(full, 100, 0, 420, 2400);
+    const verticalA = crop(full, 100, 0, 400, 2400);
     const verticalB = crop(full, 117, 1300, 400, 2400);
-    const horizontalA = crop(horizontalFull, 0, 100, 2400, 420);
+    const horizontalA = crop(horizontalFull, 0, 100, 2400, 400);
     const horizontalB = crop(horizontalFull, 1300, 117, 2400, 400);
+    const visibleA = crop(full, 110, 0, 400, 2400);
+    const visibleB = crop(verticalB, 0, 0, 400, 2400);
+    const mixedFull = noise(400, 2600, 0x13579bdf);
+    const mixedA = document.createElement('canvas');
+    mixedA.width = 800;
+    mixedA.height = 4800;
+    mixedA.getContext('2d').drawImage(mixedFull, 0, 0, 400, 2400, 0, 0, 800, 4800);
+    const mixedB = crop(mixedFull, 0, 1400, 400, 1200);
+    const mismatchA = crop(full, 40, 0, 401, 1600);
+    const mismatchB = crop(full, 40, 801, 400, 1600);
+    const abortController = new AbortController();
+    abortController.abort();
+    let abortRejected = false;
+    try {
+      await detectCrossAxisShiftAsync(
+        mismatchA, mismatchB, 800, 'vertical', 0, 0,
+        undefined, undefined, abortController.signal
+      );
+    } catch (error) {
+      abortRejected = error.name === 'AbortError';
+    }
     return {
       vertical: detectCrossAxisShift(verticalA, verticalB, 1100, 'vertical'),
       horizontal: detectCrossAxisShift(horizontalA, horizontalB, 1100, 'horizontal'),
+      visible: detectCrossAxisShift(visibleA, visibleB, 1100, 'vertical', 10, 0),
+      widthMismatch: detectCrossAxisShift(
+        mismatchA, mismatchB, 800, 'vertical', 0, 0,
+        { width: 401, height: 1600 }, { width: 400, height: 1600 }
+      ),
+      mixedCross: detectCrossAxisShift(
+        mixedA, mixedB, 1000, 'vertical', 0, 0,
+        { width: 800, height: 4800 }, { width: 400, height: 2600 }
+      ),
+      asyncVertical: await detectCrossAxisShiftAsync(verticalA, verticalB, 1100, 'vertical'),
+      asyncHorizontal: await detectCrossAxisShiftAsync(horizontalA, horizontalB, 1100, 'horizontal'),
+      asyncVisible: await detectCrossAxisShiftAsync(visibleA, visibleB, 1100, 'vertical', 10, 0),
+      asyncWidthMismatch: await detectCrossAxisShiftAsync(
+        mismatchA, mismatchB, 800, 'vertical', 0, 0,
+        { width: 401, height: 1600 }, { width: 400, height: 1600 }
+      ),
+      abortRejected,
+      mixedPhase: detectOverlapByPhase(mixedA, mixedB, 1, 'vertical'),
+      croppedPhase: detectOverlapByPhase(mismatchA, mismatchB, 1, 'vertical'),
     };
   });
   for (const axis of ['vertical', 'horizontal']) {
@@ -69,6 +109,39 @@ try {
       `${axis} shift must recover source translation: ${JSON.stringify(detection[axis])}`
     );
   }
+  assert.ok(
+    Math.abs(detection.visible.shift + 17) <= 2,
+    `visible crops must be converted back to source coordinates: ${JSON.stringify(detection.visible)}`
+  );
+  for (const key of ['widthMismatch', 'asyncWidthMismatch', 'mixedCross']) {
+    assert.equal(detection[key].confidence !== 'low', true, `${key} shift must be accepted`);
+    assert.ok(
+      Math.abs(detection[key].shift) <= 1,
+      `${key} must not invent translation from source scaling: ${JSON.stringify(detection[key])}`
+    );
+  }
+  for (const axis of ['asyncVertical', 'asyncHorizontal']) {
+    assert.equal(detection[axis].confidence !== 'low', true, `${axis} worker shift must be accepted`);
+    assert.ok(
+      Math.abs(detection[axis].shift + 17) <= 2,
+      `${axis} worker must recover source translation: ${JSON.stringify(detection[axis])}`
+    );
+  }
+  assert.ok(
+    Math.abs(detection.asyncVisible.shift + 17) <= 2,
+    `worker must preserve source crop offsets: ${JSON.stringify(detection.asyncVisible)}`
+  );
+  assert.equal(detection.abortRejected, true, 'worker alignment must honor cancellation');
+  assert.equal(detection.mixedPhase.uncertain, false, 'mixed-resolution phase fallback must be accepted');
+  assert.ok(
+    Math.abs(detection.mixedPhase.overlap - 1000) <= 3,
+    `mixed-resolution phase overlap must normalize to target pixels: ${JSON.stringify(detection.mixedPhase)}`
+  );
+  assert.equal(detection.croppedPhase.uncertain, false, 'same-resolution cropped phase overlap must be accepted');
+  assert.ok(
+    Math.abs(detection.croppedPhase.overlap - 800) <= 3,
+    `crop width differences must not be mistaken for resolution scaling: ${JSON.stringify(detection.croppedPhase)}`
+  );
 
   const files = await page.evaluate(() => {
     const full = document.createElement('canvas');

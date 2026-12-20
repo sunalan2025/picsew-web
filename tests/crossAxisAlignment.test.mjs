@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alignCrossAxis } from '../src/utils/crossAxisAlignment.ts';
+import { alignCrossAxis, applyManualCrop, restoreAlignmentCrops } from '../src/utils/crossAxisAlignment.ts';
 import { getStitchedLayout, restoreOriginalImages } from '../src/utils/imageState.ts';
 
 const image = (id, width, height = 1000, extra = {}) => ({
@@ -78,6 +78,49 @@ test('horizontal stitching aligns the top and bottom edges', () => {
   assert.ok(layout.placements.every((placement) => placement.scale === 1));
 });
 
+test('repeated alignment restores generated trims before reapplying them', () => {
+  const images = [image('a', 400), image('b', 380)];
+  const first = alignCrossAxis(images, [shift(10)], 'vertical').images;
+  const second = alignCrossAxis(first, [shift(10)], 'vertical');
+  assert.equal(second.applied, false);
+  assert.deepEqual(
+    second.images.map((item) => [item.cropLeft, item.cropRight, item.autoCrop]),
+    [
+      [0, 30, { left: 0, right: 30, top: 0, bottom: 0 }],
+      [10, 0, { left: 10, right: 0, top: 0, bottom: 0 }],
+    ]
+  );
+});
+
+test('switching axes removes generated trims but preserves manual crops', () => {
+  const source = image('a', 400, 800, {
+    cropLeft: 25,
+    cropRight: 30,
+    autoCrop: { left: 10, right: 5, top: 0, bottom: 0 },
+    padLeft: 4,
+  });
+  const restored = restoreAlignmentCrops(source);
+  assert.deepEqual(
+    [restored.cropLeft, restored.cropRight, restored.autoCrop, restored.padLeft],
+    [15, 25, undefined, undefined]
+  );
+});
+
+test('manual crop edits keep the generated-trim ledger accurate', () => {
+  const source = image('a', 400, 800, {
+    cropLeft: 30,
+    autoCrop: { left: 20, right: 0, top: 0, bottom: 0 },
+  });
+  const reduced = applyManualCrop(source, 'cropLeft', 25);
+  assert.equal(reduced.cropLeft, 25);
+  assert.equal(reduced.autoCrop.left, 15);
+  const restored = applyManualCrop(reduced, 'cropLeft', 10);
+  assert.equal(restored.cropLeft, 10);
+  assert.equal(restored.autoCrop, undefined);
+  const increased = applyManualCrop(source, 'cropLeft', 35);
+  assert.equal(increased.autoCrop.left, 20);
+});
+
 test('low-confidence shifts fail closed and leave the project untouched', () => {
   const images = [image('a', 400), image('b', 380)];
   const result = alignCrossAxis(images, [shift(10, 'low')], 'vertical');
@@ -87,9 +130,15 @@ test('low-confidence shifts fail closed and leave the project untouched', () => 
 
 test('restoring originals removes generated padding', () => {
   const restored = restoreOriginalImages([
-    image('a', 200, 1000, { padLeft: 40, padRight: 10, cropLeft: 5 }),
+    image('a', 200, 1000, {
+      padLeft: 40,
+      padRight: 10,
+      cropLeft: 5,
+      autoCrop: { left: 5, right: 0, top: 0, bottom: 0 },
+    }),
   ]);
   assert.equal(restored[0].padLeft, undefined);
   assert.equal(restored[0].padRight, undefined);
+  assert.equal(restored[0].autoCrop, undefined);
   assert.equal(restored[0].cropLeft, 0);
 });

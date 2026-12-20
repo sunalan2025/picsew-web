@@ -13,6 +13,13 @@ export interface StitchedImage {
   padRight?: number;
   padTop?: number;
   padBottom?: number;
+  /** Generated cross-axis trims, tracked separately so manual crops survive realignment. */
+  autoCrop?: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  };
   videoTime?: number;
   originalId?: string; // original image ID if split
 }

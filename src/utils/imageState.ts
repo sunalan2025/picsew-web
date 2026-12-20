@@ -1,5 +1,5 @@
 import type { StitchedImage } from '../types';
-import { clearPadding } from './crossAxisAlignment.ts';
+import { restoreAlignmentCrops } from './crossAxisAlignment.ts';
 
 /** Restore original screenshots and collapse nested split slices. */
 export function restoreOriginalImages(
@@ -12,7 +12,7 @@ export function restoreOriginalImages(
     if (seen.has(id)) continue;
     seen.add(id);
     result.push(
-      clearPadding({
+      restoreAlignmentCrops({
         ...image,
         id,
         originalId: undefined,
