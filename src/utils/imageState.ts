@@ -1,4 +1,5 @@
 import type { StitchedImage } from '../types';
+import { clearPadding } from './crossAxisAlignment.ts';
 
 /** Restore original screenshots and collapse nested split slices. */
 export function restoreOriginalImages(
@@ -10,15 +11,17 @@ export function restoreOriginalImages(
     const id = image.originalId ?? image.id;
     if (seen.has(id)) continue;
     seen.add(id);
-    result.push({
-      ...image,
-      id,
-      originalId: undefined,
-      cropTop: 0,
-      cropBottom: 0,
-      cropLeft: 0,
-      cropRight: 0,
-    });
+    result.push(
+      clearPadding({
+        ...image,
+        id,
+        originalId: undefined,
+        cropTop: 0,
+        cropBottom: 0,
+        cropLeft: 0,
+        cropRight: 0,
+      })
+    );
   }
   return result;
 }
@@ -72,12 +75,20 @@ export function clampOverlapsToVisibleImages(
   const vertical = direction === 'vertical';
   const along = (img: StitchedImage) =>
     vertical
-      ? Math.max(10, img.height - img.cropTop - img.cropBottom)
-      : Math.max(10, img.width - img.cropLeft - img.cropRight);
+      ? Math.max(10, img.height - img.cropTop - img.cropBottom) +
+        (img.padTop ?? 0) +
+        (img.padBottom ?? 0)
+      : Math.max(10, img.width - img.cropLeft - img.cropRight) +
+        (img.padLeft ?? 0) +
+        (img.padRight ?? 0);
   const across = (img: StitchedImage) =>
     vertical
-      ? Math.max(10, img.width - img.cropLeft - img.cropRight)
-      : Math.max(10, img.height - img.cropTop - img.cropBottom);
+      ? Math.max(10, img.width - img.cropLeft - img.cropRight) +
+        (img.padLeft ?? 0) +
+        (img.padRight ?? 0)
+      : Math.max(10, img.height - img.cropTop - img.cropBottom) +
+        (img.padTop ?? 0) +
+        (img.padBottom ?? 0);
   return Array.from({ length: Math.max(0, images.length - 1) }, (_, i) => {
     const previous = images[i],
       next = images[i + 1];
@@ -131,12 +142,20 @@ export function getStitchedImageLocation(
   const vertical = axis === 'vertical';
   const cross = (img: StitchedImage) =>
     vertical
-      ? Math.max(10, img.width - img.cropLeft - img.cropRight)
-      : Math.max(10, img.height - img.cropTop - img.cropBottom);
+      ? Math.max(10, img.width - img.cropLeft - img.cropRight) +
+        (img.padLeft ?? 0) +
+        (img.padRight ?? 0)
+      : Math.max(10, img.height - img.cropTop - img.cropBottom) +
+        (img.padTop ?? 0) +
+        (img.padBottom ?? 0);
   const along = (img: StitchedImage) =>
     vertical
-      ? Math.max(10, img.height - img.cropTop - img.cropBottom)
-      : Math.max(10, img.width - img.cropLeft - img.cropRight);
+      ? Math.max(10, img.height - img.cropTop - img.cropBottom) +
+        (img.padTop ?? 0) +
+        (img.padBottom ?? 0)
+      : Math.max(10, img.width - img.cropLeft - img.cropRight) +
+        (img.padLeft ?? 0) +
+        (img.padRight ?? 0);
   const firstCross = Math.max(50, cross(images[0]));
   let end = 0,
     start = 0,
@@ -159,6 +178,10 @@ export interface ImagePlacement {
   height: number;
   scale: number;
   crop: ReturnType<typeof getCropRect>;
+  outerX: number;
+  outerY: number;
+  outerWidth: number;
+  outerHeight: number;
 }
 /** Shared layout for rendering, hit testing, seam inspection, and export. */
 export function getStitchedLayout(
@@ -169,15 +192,32 @@ export function getStitchedLayout(
 ) {
   const vertical = direction === 'vertical';
   const first = images[0] && getCropRect(images[0]);
-  const cross = first ? Math.max(50, vertical ? first.width : first.height) : 0;
+  const firstCross = first
+    ? Math.max(
+        50,
+        vertical
+          ? first.width + (images[0].padLeft ?? 0) + (images[0].padRight ?? 0)
+          : first.height + (images[0].padTop ?? 0) + (images[0].padBottom ?? 0)
+      )
+    : 0;
   let end = 0;
   const placements: ImagePlacement[] = images.map((image, index) => {
     const crop = getCropRect(image);
-    const scale = cross / Math.max(10, vertical ? crop.width : crop.height);
+    const padLeft = image.padLeft ?? 0;
+    const padRight = image.padRight ?? 0;
+    const padTop = image.padTop ?? 0;
+    const padBottom = image.padBottom ?? 0;
+    const paddedWidth = crop.width + padLeft + padRight;
+    const paddedHeight = crop.height + padTop + padBottom;
+    const scale = firstCross / Math.max(10, vertical ? paddedWidth : paddedHeight);
     const start = index ? end - (overlaps[index - 1] || 0) * scale + gap : 0;
     const width = crop.width * scale,
       height = crop.height * scale;
-    end = start + (vertical ? height : width);
+    const outerX = vertical ? 0 : start;
+    const outerY = vertical ? start : 0;
+    const outerWidth = vertical ? firstCross : paddedWidth * scale;
+    const outerHeight = vertical ? paddedHeight * scale : firstCross;
+    end = start + (vertical ? paddedHeight : paddedWidth) * scale;
     return {
       index,
       image,
@@ -185,13 +225,17 @@ export function getStitchedLayout(
       scale,
       width,
       height,
-      x: vertical ? 0 : start,
-      y: vertical ? start : 0,
+      x: outerX + padLeft * scale,
+      y: outerY + padTop * scale,
+      outerX,
+      outerY,
+      outerWidth,
+      outerHeight,
     };
   });
   return {
     placements,
-    width: Math.max(1, Math.floor(vertical ? cross : end)),
-    height: Math.max(1, Math.floor(vertical ? end : cross)),
+    width: Math.max(1, Math.floor(vertical ? firstCross : end)),
+    height: Math.max(1, Math.floor(vertical ? end : firstCross)),
   };
 }

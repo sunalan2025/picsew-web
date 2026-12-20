@@ -58,6 +58,10 @@ import {
   type OverlapSampleOptions,
 } from './overlapSamples.ts';
 import { phaseCorrelate, resizeGrayArea } from './phaseCorrelation.ts';
+import {
+  unknownShift,
+  type CrossAxisShiftEstimate,
+} from './crossAxisAlignment.ts';
 
 export { analyzeOverlapSamples, combineOverlapMatches } from './overlapSamples.ts';
 /** Compatibility API used by the pre-existing UI and unit tests. */
@@ -253,8 +257,12 @@ function analyzeOverlapSample(sample: OverlapSample): OverlapMatch {
 }
 
 const PHASE_SIZE = 256;
+const CROSS_PHASE_WIDTH = 512;
+const CROSS_PHASE_HEIGHT = 256;
 let phaseCanvasA: HTMLCanvasElement | null = null;
 let phaseCanvasB: HTMLCanvasElement | null = null;
+let crossCanvasA: HTMLCanvasElement | null = null;
+let crossCanvasB: HTMLCanvasElement | null = null;
 
 function imageDimensions(source: CanvasImageSource) {
   const image = source as HTMLImageElement;
@@ -271,7 +279,9 @@ function phaseGrayWindow(
   x: number,
   y: number,
   width: number,
-  height: number
+  height: number,
+  targetWidth = PHASE_SIZE,
+  targetHeight = PHASE_SIZE
 ): Float32Array | null {
   if (width < 8 || height < 8) return null;
   canvas.width = Math.round(width);
@@ -286,8 +296,8 @@ function phaseGrayWindow(
     pixels,
     canvas.width,
     canvas.height,
-    PHASE_SIZE,
-    PHASE_SIZE
+    targetWidth,
+    targetHeight
   );
 }
 
@@ -422,6 +432,138 @@ export function detectOverlapByPhase(
       best.count >= 3 && best.response >= 5 ? 'high' : 'medium',
     error: Math.round(255 / (1 + best.response)),
     uncertain: false,
+  };
+}
+
+/**
+ * Estimate the cross-axis content translation inside an already known overlap.
+ * The same source-space window origin is used for both images, so the result is
+ * an absolute source-pixel translation rather than a centre-relative offset.
+ */
+export function detectCrossAxisShift(
+  img1: CanvasImageSource,
+  img2: CanvasImageSource,
+  overlap: number,
+  axis: StitchAxis = 'vertical'
+): CrossAxisShiftEstimate {
+  const first = imageDimensions(img1);
+  const second = imageDimensions(img2);
+  const vertical = axis === 'vertical';
+  const alongA = vertical ? first.height : first.width;
+  const alongB = vertical ? second.height : second.width;
+  const acrossA = vertical ? first.width : first.height;
+  const acrossB = vertical ? second.width : second.height;
+  const actualOverlap = Math.floor(
+    Math.min(overlap, alongA, alongB)
+  );
+  if (
+    !Number.isFinite(actualOverlap) ||
+    actualOverlap < 128 ||
+    acrossA < 256 ||
+    acrossB < 256
+  )
+    return unknownShift;
+
+  const common = Math.min(acrossA, acrossB);
+  const margin = Math.floor(common * 0.04);
+  const sampleAcross = common - margin * 2;
+  if (sampleAcross < 192) return unknownShift;
+  const band = Math.min(actualOverlap, 1600);
+  const starts =
+    actualOverlap > band
+      ? [...new Set([0, Math.floor((actualOverlap - band) / 2), actualOverlap - band])]
+      : [0];
+  if (!crossCanvasA) crossCanvasA = document.createElement('canvas');
+  if (!crossCanvasB) crossCanvasB = document.createElement('canvas');
+
+  const estimates: { shift: number; response: number }[] = [];
+  for (const start of starts) {
+    let a: Float32Array | null = null;
+    let b: Float32Array | null = null;
+    if (vertical) {
+      a = phaseGrayWindow(
+        img1,
+        crossCanvasA,
+        margin,
+        alongA - actualOverlap + start,
+        sampleAcross,
+        band,
+        CROSS_PHASE_WIDTH,
+        CROSS_PHASE_HEIGHT
+      );
+      b = phaseGrayWindow(
+        img2,
+        crossCanvasB,
+        margin,
+        start,
+        sampleAcross,
+        band,
+        CROSS_PHASE_WIDTH,
+        CROSS_PHASE_HEIGHT
+      );
+    } else {
+      a = phaseGrayWindow(
+        img1,
+        crossCanvasA,
+        alongA - actualOverlap + start,
+        margin,
+        band,
+        sampleAcross,
+        CROSS_PHASE_WIDTH,
+        CROSS_PHASE_HEIGHT
+      );
+      b = phaseGrayWindow(
+        img2,
+        crossCanvasB,
+        start,
+        margin,
+        band,
+        sampleAcross,
+        CROSS_PHASE_WIDTH,
+        CROSS_PHASE_HEIGHT
+      );
+    }
+    if (!a || !b) continue;
+    const phase = phaseCorrelate(
+      a,
+      b,
+      CROSS_PHASE_WIDTH,
+      CROSS_PHASE_HEIGHT
+    );
+    const shift = vertical
+      ? (phase.shiftX * sampleAcross) / CROSS_PHASE_WIDTH
+      : (phase.shiftY * sampleAcross) / CROSS_PHASE_HEIGHT;
+    if (
+      Number.isFinite(shift) &&
+      Math.abs(shift) <= common * 0.25 &&
+      phase.response >= 8
+    )
+      estimates.push({ shift, response: phase.response });
+  }
+  if (!estimates.length) return unknownShift;
+
+  const clusters: { shift: number; response: number; count: number }[] = [];
+  const tolerance = Math.max(2, common * 0.002);
+  for (const estimate of [...estimates].sort((a, b) => a.shift - b.shift)) {
+    const cluster = clusters.find(
+      (item) => Math.abs(item.shift - estimate.shift) <= tolerance
+    );
+    if (cluster) {
+      cluster.shift =
+        (cluster.shift * cluster.count + estimate.shift) / (cluster.count + 1);
+      cluster.response =
+        (cluster.response * cluster.count + estimate.response) /
+        (cluster.count + 1);
+      cluster.count++;
+    } else clusters.push({ ...estimate, count: 1 });
+  }
+  clusters.sort((a, b) => b.count - a.count || b.response - a.response);
+  const best = clusters[0];
+  if (!best || (starts.length > 1 && best.count < 2)) return unknownShift;
+  return {
+    shift: best.shift,
+    confidence: best.response >= 30 ? 'high' : 'medium',
+    response: best.response,
   };
 }
 

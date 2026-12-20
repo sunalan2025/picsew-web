@@ -8,6 +8,11 @@ export interface StitchedImage {
   cropBottom: number; // pixels to crop from bottom
   cropLeft: number; // pixels to crop from left
   cropRight: number; // pixels to crop from right
+  /** Generated output padding used only when aligned content has no common intersection. */
+  padLeft?: number;
+  padRight?: number;
+  padTop?: number;
+  padBottom?: number;
   videoTime?: number;
   originalId?: string; // original image ID if split
 }
