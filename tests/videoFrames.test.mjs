@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   planVideoSamples, planVideoScanTimes, frameDifference,
-  estimateScrollMotion, shouldKeepScrollFrame
+  estimateScrollMotion, shouldKeepScrollFrame, shouldRefineVideoTransition
 } from '../src/utils/videoFrames.ts';
 
 test('old deterministic time sampler remains backwards compatible', () => {
@@ -63,6 +63,21 @@ test('small movements accumulate until sufficient scroll has occurred', () => {
   assert.equal(shouldKeepScrollFrame({ shift: 6, confidence: 'high', error: 1 }), false);
   assert.equal(shouldKeepScrollFrame({ shift: 6, confidence: 'high', error: 1 }, true), true);
   assert.equal(shouldKeepScrollFrame({ shift: 30, confidence: 'low', error: 60 }), false);
+});
+
+test('refines fast transitions recursively and uncertain transitions conservatively', () => {
+  const uncertain = { shift: 0, confidence: 'low', error: 60 };
+  const fast = { shift: 50, confidence: 'high', error: 1 };
+  const steady = { shift: 24, confidence: 'high', error: 1 };
+  assert.equal(shouldRefineVideoTransition(uncertain, 20, 0.25), true);
+  assert.equal(shouldRefineVideoTransition(uncertain, 20, 0.125), false);
+  assert.equal(shouldRefineVideoTransition(fast, 20, 0.25), true);
+  assert.equal(shouldRefineVideoTransition(fast, 20, 0.125), true);
+  assert.equal(shouldRefineVideoTransition(fast, 20, 0.0625), false);
+  assert.equal(shouldRefineVideoTransition(steady, 20, 0.25), false);
+  assert.equal(shouldRefineVideoTransition(uncertain, 6, 0.25), true);
+  assert.equal(shouldRefineVideoTransition(uncertain, 2, 0.25), false);
+  assert.equal(shouldRefineVideoTransition(uncertain, 20, Infinity), false);
 });
 
 test('blank frames have no trustworthy movement vector', () => {

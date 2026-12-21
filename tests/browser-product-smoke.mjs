@@ -363,6 +363,97 @@ try {
     'PASS: real WebM decoding, selected interval, exact supplemental frame, cancellation'
   );
 
+  const adaptiveVideo = await page.evaluate(async () => {
+    const { extractVideoFrames } = await import('/src/utils/videoFrames.ts');
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 480;
+    const context = canvas.getContext('2d');
+    const draw = (offset) => {
+      context.fillStyle = '#f8fafc';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.font = '16px sans-serif';
+      for (let line = 0; line < 120; line++) {
+        const y = line * 26 - offset;
+        if (y < -30 || y > canvas.height + 30) continue;
+        context.fillStyle = line % 3 === 0 ? '#2563eb' : '#0f172a';
+        context.fillText(
+          `LINE ${line + 1}  E = mc²  Δ = L₂ - L₁  (${(line * 17) % 97})`,
+          18,
+          y
+        );
+      }
+    };
+    draw(0);
+    const stream = canvas.captureStream(30);
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+      ? 'video/webm;codecs=vp8'
+      : 'video/webm';
+    const recorder = new MediaRecorder(stream, {
+      mimeType,
+      videoBitsPerSecond: 2_000_000,
+    });
+    const chunks = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size) chunks.push(event.data);
+    };
+    const stopped = new Promise((resolve) => {
+      recorder.onstop = resolve;
+    });
+    recorder.start();
+    const started = performance.now();
+    const timer = setInterval(
+      () => draw(((performance.now() - started) / 1000) * 1800),
+      33
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    clearInterval(timer);
+    recorder.stop();
+    await stopped;
+    stream.getTracks().forEach((track) => track.stop());
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const file = new File([blob], 'fast-scroll.webm', { type: 'video/webm' });
+    const run = async () => {
+      const result = await extractVideoFrames(
+        file,
+        20,
+        new AbortController().signal,
+        () => {},
+        { start: 0, end: 1.0 }
+      );
+      const summary = {
+        times: result.images.map((image) => image.videoTime),
+        considered: result.considered,
+        refinements: result.refinements,
+        uncertain: result.uncertainTransitions,
+      };
+      for (const image of result.images) URL.revokeObjectURL(image.src);
+      return summary;
+    };
+    return { first: await run(), repeat: await run() };
+  });
+  assert.ok(
+    adaptiveVideo.first.refinements > 0,
+    `fast scrolling must insert adaptive midpoint samples: ${JSON.stringify(adaptiveVideo.first)}`
+  );
+  assert.ok(
+    adaptiveVideo.first.considered > 6,
+    'adaptive extraction must inspect more than the coarse 0.25s scan'
+  );
+  assert.ok(adaptiveVideo.first.times.length > 1, 'fast scrolling must retain multiple frames');
+  assert.ok(
+    adaptiveVideo.first.times.every(
+      (time, index) => index === 0 || time > adaptiveVideo.first.times[index - 1]
+    ),
+    'adaptive sample times must stay strictly ordered'
+  );
+  assert.deepEqual(
+    adaptiveVideo.repeat,
+    adaptiveVideo.first,
+    'adaptive extraction must select the same samples on repeated runs'
+  );
+  console.log('PASS: fast scrolling triggers deterministic adaptive midpoint refinement');
+
   await page.setViewportSize({ width: 1024, height: 768 });
   await page
     .locator('input[type=file][accept^="video/"]')
