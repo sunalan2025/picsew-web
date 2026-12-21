@@ -158,111 +158,128 @@ export function analyzeOverlapSamples(
     const mass = massAt(v);
     candidates.push({ v, error: evaluate(v), support: mass / v, mass });
   }
+  const matchPool = (pool: SampleCandidate[]): OverlapMatch => {
+    if (!pool.length) return empty;
+    const sorted = [...pool].sort(
+      (x, y) => x.error - y.error || y.support - x.support || y.v - x.v
+    );
+    const globalBest = sorted[0];
+    const acceptableBest = sorted.find((candidate) => candidate.v >= minimum);
+    // A tiny blank band can be mathematically perfect but is not a usable seam.
+    // Keep content-bearing sub-minimum candidates in the ambiguity search, but do
+    // not let an unsupported one hide the best genuinely cropable displacement.
+    const best =
+      acceptableBest &&
+      globalBest.v < minimum &&
+      globalBest.support < 0.6
+        ? acceptableBest
+        : globalBest;
+    if (best.v < minimum || best.support < 0.6)
+      return {
+        ...empty,
+        error: best.error,
+        suggestedOverlap: Math.round(best.v * scale),
+      };
+
+    // If another non-neighbouring displacement matches almost as well and also
+    // covers real texture, the source is periodic. There is no pixel-only way to
+    // know which period is correct, so fail closed instead of silently deleting
+    // or duplicating content. A relative support floor ignores short blank
+    // alternatives in sparse documents without ignoring a shorter true period.
+    const ambiguityError = best.error + Math.max(0.15, best.error * 0.05);
+    const ambiguitySupport = Math.max(0.6, best.support * 0.65);
+    let periodicAmbiguity = false;
+    const ambiguous = sorted.some((candidate) => {
+      if (
+        Math.abs(candidate.v - best.v) < 3 ||
+        candidate.error > ambiguityError ||
+        candidate.support < ambiguitySupport
+      )
+        return false;
+      // Short blank or repeated fragments are common in chat/document content.
+      // Only treat a shorter alternative as periodic when it divides the best
+      // displacement exactly; otherwise it is usually just a low-texture band.
+      const meaningful =
+        candidate.v >= Math.floor(best.v * 0.55) ||
+        best.v % candidate.v === 0;
+      const larger = Math.max(best.v, candidate.v);
+      const smaller = Math.min(best.v, candidate.v);
+      const periodic =
+        best.v % candidate.v === 0 ||
+        Math.abs(larger - smaller * Math.round(larger / smaller)) <= 3;
+      if (meaningful && periodic) periodicAmbiguity = true;
+      return meaningful;
+    });
+    if (ambiguous)
+      return {
+        ...empty,
+        error: best.error,
+        suggestedOverlap: periodicAmbiguity
+          ? undefined
+          : Math.round(best.v * scale),
+      };
+
+    // Compare non-neighbouring alternatives that could actually be accepted.
+    // Sub-minimum candidates only participate in the ambiguity guard above.
+    const acceptedCandidates = sorted.filter(
+      (candidate) => candidate.v >= minimum
+    );
+    const runner = acceptedCandidates.find((x) => Math.abs(x.v - best.v) >= 3);
+    const marginScore = runner ? runner.error - best.error : 255;
+    // A very short blank portion often looks like another "perfect" match.
+    // Compare a pixel-exact long seam with competitors that span at least 55%
+    // of its content. A repeated wallpaper has several such long ties and is
+    // still rejected. For the real eight PNG test, the right seams have error 0
+    // but the global runner gaps range from 0.005 to ~3.8 because of white space.
+    const meaningfulRunner = acceptedCandidates.find(
+      (x) => Math.abs(x.v - best.v) >= 3 && x.v >= Math.floor(best.v * 0.55)
+    );
+    const exactLongMatch =
+      scale === 1 &&
+      best.error <= 0.15 &&
+      best.v >= Math.max(minimum, Math.floor(maxOverlap * 0.2)) &&
+      (!meaningfulRunner || meaningfulRunner.error - best.error >= 2.0);
+    const high = exactLongMatch || (best.error <= 10 && marginScore >= 4);
+    const medium = best.error <= 22 && marginScore >= 2.2;
+    if (!high && !medium)
+      return {
+        ...empty,
+        error: best.error,
+        suggestedOverlap: Math.round(best.v * scale),
+      };
+
+    return {
+      overlap: Math.round(best.v * scale),
+      confidence: high ? 'high' : 'medium',
+      error: best.error,
+      uncertain: false,
+    };
+  };
+
   // A tiny blank or fixed-UI fragment can be pixel-perfect while containing
-  // almost none of the document. Keep it out of the ranking unless it covers a
-  // substantial part of the available band; otherwise it hides the real seam.
+  // almost none of the document. Keep it out of the primary ranking unless it
+  // covers a substantial part of the available band.
   const hasContent = (candidate: SampleCandidate) =>
     candidate.v >= maxOverlap * 0.3 ||
     candidate.mass >= maximumMass * 0.18;
   const ranked = candidates.filter(hasContent);
-  const pool = ranked.length ? ranked : candidates;
-  // Prefer a textured exact match over an equally exact blank band. Length is
-  // only the final tie-breaker; repeated tables can otherwise win by covering
-  // two identical periods instead of the true single-period overlap.
-  pool.sort(
-    (x, y) => x.error - y.error || y.support - x.support || y.v - x.v
-  );
-  const globalBest = pool[0];
-  const acceptableBest = pool.find((candidate) => candidate.v >= minimum);
-  // A tiny blank band can be mathematically perfect but is not a usable seam.
-  // Keep content-bearing sub-minimum candidates in the ambiguity search, but do
-  // not let an unsupported one hide the best genuinely cropable displacement.
-  const best =
-    acceptableBest &&
-    globalBest.v < minimum &&
-    globalBest.support < 0.6
-      ? acceptableBest
-      : globalBest;
-  if (best.v < minimum || best.support < 0.6)
-    return {
-      ...empty,
-      error: best.error,
-      suggestedOverlap: Math.round(best.v * scale),
-    };
+  const primary = matchPool(ranked.length ? ranked : candidates);
+  if (!primary.uncertain && primary.overlap > 0) return primary;
 
-  // If another non-neighbouring displacement matches almost as well and also
-  // covers real texture, the source is periodic. There is no pixel-only way to
-  // know which period is correct, so fail closed instead of silently deleting
-  // or duplicating content. A relative support floor ignores short blank
-  // alternatives in sparse documents without ignoring a shorter true period.
-  const ambiguityError = best.error + Math.max(0.15, best.error * 0.05);
-  const ambiguitySupport = Math.max(0.6, best.support * 0.65);
-  let periodicAmbiguity = false;
-  const ambiguous = pool.some((candidate) => {
-    if (
-      Math.abs(candidate.v - best.v) < 3 ||
-      candidate.error > ambiguityError ||
-      candidate.support < ambiguitySupport
-    )
-      return false;
-    // Short blank or repeated fragments are common in chat/document content.
-    // Only treat a shorter alternative as periodic when it divides the best
-    // displacement exactly; otherwise it is usually just a low-texture band.
-    const meaningful =
-      candidate.v >= Math.floor(best.v * 0.55) ||
-      best.v % candidate.v === 0;
-    const larger = Math.max(best.v, candidate.v);
-    const smaller = Math.min(best.v, candidate.v);
-    const periodic =
-      best.v % candidate.v === 0 ||
-      Math.abs(larger - smaller * Math.round(larger / smaller)) <= 3;
-    if (meaningful && periodic) periodicAmbiguity = true;
-    return meaningful;
-  });
-  if (ambiguous)
-    return {
-      ...empty,
-      error: best.error,
-      suggestedOverlap: periodicAmbiguity
-        ? undefined
-        : Math.round(best.v * scale),
-    };
-
-  // Compare non-neighbouring alternatives that could actually be accepted.
-  // Sub-minimum candidates only participate in the ambiguity guard above.
-  const acceptedCandidates = pool.filter(
-    (candidate) => candidate.v >= minimum
+  // A genuinely short seam can still be highly textured per pixel. Only use
+  // those excluded candidates as a fallback when every longer candidate was a
+  // poor match; otherwise a tiny repeated fragment could outrank real content.
+  const shortTextured = candidates.filter(
+    (candidate) =>
+      !hasContent(candidate) &&
+      candidate.v >= minimum &&
+      candidate.support >= 0.6
   );
-  const runner = acceptedCandidates.find((x) => Math.abs(x.v - best.v) >= 3);
-  const marginScore = runner ? runner.error - best.error : 255;
-  // A very short blank portion often looks like another "perfect" match.
-  // Compare a pixel-exact long seam with competitors that span at least 55%
-  // of its content. A repeated wallpaper has several such long ties and is
-  // still rejected. For the real eight PNG test, the right seams have error 0
-  // but the global runner gaps range from 0.005 to ~3.8 because of white space.
-  const meaningfulRunner = acceptedCandidates.find(
-    (x) => Math.abs(x.v - best.v) >= 3 && x.v >= Math.floor(best.v * 0.55)
-  );
-  const exactLongMatch =
-    scale === 1 &&
-    best.error <= 0.15 &&
-    best.v >= Math.max(minimum, Math.floor(maxOverlap * 0.2)) &&
-    (!meaningfulRunner || meaningfulRunner.error - best.error >= 2.0);
-  const high = exactLongMatch || (best.error <= 10 && marginScore >= 4);
-  const medium = best.error <= 22 && marginScore >= 2.2;
-  if (!high && !medium)
-    return {
-      ...empty,
-      error: best.error,
-      suggestedOverlap: Math.round(best.v * scale),
-    };
-
-  return {
-    overlap: Math.round(best.v * scale),
-    confidence: high ? 'high' : 'medium',
-    error: best.error,
-    uncertain: false,
-  };
+  if (primary.error > 22 && shortTextured.length) {
+    const short = matchPool(shortTextured);
+    if (!short.uncertain && short.overlap > 0) return short;
+  }
+  return primary;
 }
 
 interface MatchCluster {

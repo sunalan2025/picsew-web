@@ -95,6 +95,27 @@ test('prefers the full-content seam over a short textured exact band', () => {
   assert.equal(result.overlap, trueOverlap, JSON.stringify(result));
   assert.equal(result.uncertain, false, JSON.stringify(result));
 });
+test('preserves a short high-texture seam when longer candidates are poor', () => {
+  const span = 64,
+    max = 300,
+    trueOverlap = 50;
+  const a = new Uint8ClampedArray(span * max * 4);
+  const b = new Uint8ClampedArray(span * max * 4);
+  const pixel = (along, across) => {
+    const ink = (along * 73 + across * 151 + along * across * 17) % 256 < 128;
+    const value = ink ? 20 : 235;
+    return [value, value, value, 255];
+  };
+  for (let y = 0; y < max; y++)
+    for (let x = 0; x < span; x++) {
+      const index = (y * span + x) * 4;
+      a.set(pixel(y, x), index);
+      b.set(pixel(y + max - trueOverlap, x), index);
+    }
+  const result = analyzeOverlapSamples(a, b, span, max, 'vertical');
+  assert.equal(result.overlap, trueOverlap, JSON.stringify(result));
+  assert.equal(result.uncertain, false, JSON.stringify(result));
+});
 test('does not guess on edge strips too small to align', () => {
   const { a, b, span } = strips('horizontal', 64);
   assert.equal(findBestOverlapFromSamples(a, b, span, 30, 'horizontal'), 0);
