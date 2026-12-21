@@ -3,6 +3,7 @@ interface SampleCandidate {
   v: number;
   error: number;
   support: number;
+  mass: number;
 }
 
 export interface OverlapSampleOptions {
@@ -102,11 +103,12 @@ export function analyzeOverlapSamples(
   };
   const textureA = texturePrefix(a);
   const textureB = texturePrefix(b);
-  const supportAt = (overlap: number) => {
+  const massAt = (overlap: number) => {
     const fromA = textureA[maxOverlap] - textureA[maxOverlap - overlap];
     const fromB = textureB[overlap] - textureB[0];
-    return (fromA + fromB) / (2 * overlap);
+    return (fromA + fromB) / 2;
   };
+  const maximumMass = massAt(maxOverlap);
 
   const rowStart = Math.max(0, Math.min(0.45, options.rowStart ?? 0));
   const rowEnd = Math.max(rowStart + 0.1, Math.min(1, options.rowEnd ?? 1));
@@ -153,19 +155,28 @@ export function analyzeOverlapSamples(
   // especially with fixed navigation bars. 340 candidates remain inexpensive.
   const candidates: SampleCandidate[] = [];
   for (let v = searchMinimum; v <= maxOverlap; v++) {
-    candidates.push({ v, error: evaluate(v), support: supportAt(v) });
+    const mass = massAt(v);
+    candidates.push({ v, error: evaluate(v), support: mass / v, mass });
   }
+  // A tiny blank or fixed-UI fragment can be pixel-perfect while containing
+  // almost none of the document. Keep it out of the ranking unless it covers a
+  // substantial part of the available band; otherwise it hides the real seam.
+  const hasContent = (candidate: SampleCandidate) =>
+    candidate.v >= maxOverlap * 0.3 ||
+    candidate.mass >= maximumMass * 0.18;
+  const ranked = candidates.filter(hasContent);
+  const pool = ranked.length ? ranked : candidates;
   // Prefer a textured exact match over an equally exact blank band. Length is
   // only the final tie-breaker; repeated tables can otherwise win by covering
   // two identical periods instead of the true single-period overlap.
-  candidates.sort(
+  pool.sort(
     (x, y) => x.error - y.error || y.support - x.support || y.v - x.v
   );
-  const globalBest = candidates[0];
-  const acceptableBest = candidates.find((candidate) => candidate.v >= minimum);
+  const globalBest = pool[0];
+  const acceptableBest = pool.find((candidate) => candidate.v >= minimum);
   // A tiny blank band can be mathematically perfect but is not a usable seam.
-  // Keep sub-minimum candidates in the ambiguity search, but do not let an
-  // unsupported one hide the best genuinely cropable displacement.
+  // Keep content-bearing sub-minimum candidates in the ambiguity search, but do
+  // not let an unsupported one hide the best genuinely cropable displacement.
   const best =
     acceptableBest &&
     globalBest.v < minimum &&
@@ -187,7 +198,7 @@ export function analyzeOverlapSamples(
   const ambiguityError = best.error + Math.max(0.15, best.error * 0.05);
   const ambiguitySupport = Math.max(0.6, best.support * 0.65);
   let periodicAmbiguity = false;
-  const ambiguous = candidates.some((candidate) => {
+  const ambiguous = pool.some((candidate) => {
     if (
       Math.abs(candidate.v - best.v) < 3 ||
       candidate.error > ambiguityError ||
@@ -219,7 +230,7 @@ export function analyzeOverlapSamples(
 
   // Compare non-neighbouring alternatives that could actually be accepted.
   // Sub-minimum candidates only participate in the ambiguity guard above.
-  const acceptedCandidates = candidates.filter(
+  const acceptedCandidates = pool.filter(
     (candidate) => candidate.v >= minimum
   );
   const runner = acceptedCandidates.find((x) => Math.abs(x.v - best.v) >= 3);

@@ -6,7 +6,10 @@ const PREVIEW_HEIGHT = 96;
 const BAR_SAMPLE_WIDTH = 48;
 const BAR_SAMPLE_HEIGHT = 240;
 const MAX_SCAN_FRAMES = 480;
-const MAX_REFINEMENTS = 48;
+const MAX_REFINEMENTS = 64;
+const MIN_REFINEMENT_INTERVAL = 0.1;
+const MIN_UNCERTAIN_REFINEMENT_INTERVAL = 0.18;
+const MIN_REFINEMENT_GAP = 0.02;
 
 /** Legacy sampling helper retained for compatibility with older tests. */
 export function planVideoSamples(
@@ -158,6 +161,25 @@ export function shouldKeepScrollFrame(
   return motion.shift >= (atEnd ? 5 : 18);
 }
 
+/** Split fast transitions recursively; retry unreliable ones conservatively. */
+export function shouldRefineVideoTransition(
+  motion: ScrollMotion,
+  changed: number,
+  interval: number
+): boolean {
+  const fast = motion.shift >= PREVIEW_HEIGHT * 0.5;
+  const uncertain =
+    motion.confidence === 'low' && Number.isFinite(changed) && changed > 4;
+  const minimumInterval = fast
+    ? MIN_REFINEMENT_INTERVAL
+    : MIN_UNCERTAIN_REFINEMENT_INTERVAL;
+  return (
+    Number.isFinite(interval) &&
+    interval >= minimumInterval &&
+    (fast || uncertain)
+  );
+}
+
 function assertNotAborted(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException('用户已取消', 'AbortError');
 }
@@ -286,6 +308,8 @@ async function seekFrame(
 export interface VideoExtractionResult {
   images: StitchedImage[];
   considered: number;
+  /** Number of midpoint samples inserted to recover fast or uncertain scrolls. */
+  refinements: number;
   duration: number;
   /** Number of transitions where there was no reliable scroll match. */
   uncertainTransitions: number;
@@ -540,24 +564,28 @@ export async function extractVideoFrames(
         );
         const changed = frameDifference(previousAccepted, current);
         const endFrame = i === scanTimes.length - 1;
-        // A fast scroll can jump beyond the matchable content region.
-        // Retry the midpoint before allowing a discontinuity. Each interval is
-        // refined once; revisiting its endpoint must not insert the same
-        // midpoint repeatedly and make extraction depend on seek timing.
-        const mayHaveLostContent =
-          changed > 4 &&
-          (motion.confidence === 'low' || motion.shift >= PREVIEW_HEIGHT * 0.5);
+        // A fast scroll can jump beyond the matchable content region. Split the
+        // accepted-to-candidate interval and revisit its midpoint. Each interval
+        // is split at most once; an accepted midpoint becomes the start of a new
+        // subinterval, so very fast scrolls can be refined recursively.
+        const mayHaveLostContent = shouldRefineVideoTransition(
+          motion,
+          changed,
+          time - acceptedTime
+        );
         const refinementKey = `${acceptedTime.toFixed(6)}:${time.toFixed(6)}`;
         if (
           mayHaveLostContent &&
           !refinedIntervals.has(refinementKey) &&
           refinements < MAX_REFINEMENTS &&
-          scanTimes.length < MAX_SCAN_FRAMES + MAX_REFINEMENTS &&
-          time - acceptedTime >= 0.18
+          scanTimes.length < MAX_SCAN_FRAMES + MAX_REFINEMENTS
         ) {
           refinedIntervals.add(refinementKey);
           const middle = (acceptedTime + time) / 2;
-          if (middle > acceptedTime + 0.065 && middle < time - 0.065) {
+          if (
+            middle > acceptedTime + MIN_REFINEMENT_GAP &&
+            middle < time - MIN_REFINEMENT_GAP
+          ) {
             scanTimes.splice(i, 0, middle);
             refinements++;
             // Revisit the newly inserted midpoint on the next iteration.
@@ -597,6 +625,7 @@ export async function extractVideoFrames(
     return {
       images: cropped.images,
       considered,
+      refinements,
       duration,
       uncertainTransitions,
       truncated,

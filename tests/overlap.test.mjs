@@ -45,6 +45,56 @@ test('rejects blank and repetitive background without a unique alignment', () =>
   a.fill(240); b.fill(240);
   assert.equal(analyzeOverlapSamples(a, b, width, height, 'vertical').overlap, 0);
 });
+test('prefers the full-content seam over a short textured exact band', () => {
+  const span = 64,
+    max = 120,
+    trueOverlap = 90,
+    shortOverlap = 20;
+  const a = new Uint8ClampedArray(span * max * 4);
+  const b = new Uint8ClampedArray(span * max * 4);
+  const pixel = (along, across, noise = 0) => {
+    const ink = (along * 73 + across * 151 + along * across * 17) % 256 < 90;
+    const base = ink ? 40 : 245;
+    return [base + noise, base + noise, base + noise, 255];
+  };
+  for (let y = 0; y < max; y++)
+    for (let x = 0; x < span; x++) {
+      const index = (y * span + x) * 4;
+      a.set(pixel(y, x), index);
+      b.set(pixel(y + max - trueOverlap, x, ((y + x) % 3) - 1), index);
+    }
+  // Texture outside the real overlap raises the full-band mass ceiling without
+  // creating another plausible seam.
+  for (let y = 0; y < max - trueOverlap; y++)
+    for (let x = 0; x < span; x++) {
+      const stripe = (x + y) % 2 === 0 ? 0 : 255;
+      a.set([stripe, stripe, stripe, 255], (y * span + x) * 4);
+      b.set(
+        [255 - stripe, 255 - stripe, 255 - stripe, 255],
+        ((trueOverlap + y) * span + x) * 4
+      );
+    }
+  // This non-periodic band is pixel-perfect and has high average texture, but
+  // covers only a small fraction of the available document.
+  for (let y = 0; y < shortOverlap; y++)
+    for (let x = 0; x < span; x++) {
+      const stripe =
+        (x * 17 + y * 31 + x * y * 7) % 256 < 128 ? 20 : 235;
+      a.set(
+        [stripe, stripe, stripe, 255],
+        ((max - shortOverlap + y) * span + x) * 4
+      );
+      b.set([stripe, stripe, stripe, 255], (y * span + x) * 4);
+    }
+  const result = analyzeOverlapSamples(a, b, span, max, 'vertical', 1, {
+    rowStart: 0.2,
+    rowEnd: 0.8,
+    trim: 0.1,
+    orthStep: 2,
+  });
+  assert.equal(result.overlap, trueOverlap, JSON.stringify(result));
+  assert.equal(result.uncertain, false, JSON.stringify(result));
+});
 test('does not guess on edge strips too small to align', () => {
   const { a, b, span } = strips('horizontal', 64);
   assert.equal(findBestOverlapFromSamples(a, b, span, 30, 'horizontal'), 0);
@@ -77,36 +127,37 @@ test('rejects periodic table matches instead of choosing a longer false seam', (
 
 test('rejects a longer periodic seam when the true seam is below the acceptance minimum', () => {
   const span = 64,
-    max = 88,
-    period = 32;
-  for (const axis of ['horizontal', 'vertical']) {
-    const width = axis === 'horizontal' ? max : span;
-    const height = axis === 'vertical' ? max : span;
-    const a = new Uint8ClampedArray(width * height * 4);
-    const b = new Uint8ClampedArray(width * height * 4);
-    const pixel = (along, across) => {
-      const local = along % period;
-      const ink = (local * 13 + across * 7) % 11 < 7;
-      return ink
-        ? [
-            (local * 3 + across * 5) & 255,
-            (local * 7 + across * 11) & 255,
-            (local * 13 + across * 17) & 255,
-            255,
-          ]
-        : [247, 248, 250, 255];
-    };
-    for (let y = 0; y < height; y++)
-      for (let x = 0; x < width; x++) {
-        const along = axis === 'horizontal' ? x : y;
-        const across = axis === 'horizontal' ? y : x;
-        const index = (y * width + x) * 4;
-        a.set(pixel(along, across), index);
-        b.set(pixel(along + max - period, across), index);
-      }
-    const result = analyzeOverlapSamples(a, b, span, max, axis);
-    assert.equal(result.uncertain, true, `${axis}: ${JSON.stringify(result)}`);
-    assert.equal(result.overlap, 0, `${axis}: ${JSON.stringify(result)}`);
+    max = 88;
+  for (const period of [20, 32]) {
+    for (const axis of ['horizontal', 'vertical']) {
+      const width = axis === 'horizontal' ? max : span;
+      const height = axis === 'vertical' ? max : span;
+      const a = new Uint8ClampedArray(width * height * 4);
+      const b = new Uint8ClampedArray(width * height * 4);
+      const pixel = (along, across) => {
+        const local = along % period;
+        const ink = (local * 13 + across * 7) % 11 < 7;
+        return ink
+          ? [
+              (local * 3 + across * 5) & 255,
+              (local * 7 + across * 11) & 255,
+              (local * 13 + across * 17) & 255,
+              255,
+            ]
+          : [247, 248, 250, 255];
+      };
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++) {
+          const along = axis === 'horizontal' ? x : y;
+          const across = axis === 'horizontal' ? y : x;
+          const index = (y * width + x) * 4;
+          a.set(pixel(along, across), index);
+          b.set(pixel(along + max - period, across), index);
+        }
+      const result = analyzeOverlapSamples(a, b, span, max, axis);
+      assert.equal(result.uncertain, true, `${axis}/${period}: ${JSON.stringify(result)}`);
+      assert.equal(result.overlap, 0, `${axis}/${period}: ${JSON.stringify(result)}`);
+    }
   }
 });
 
